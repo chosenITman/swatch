@@ -180,6 +180,7 @@ private:
     void applyCurrent(bool keepAliveOnExit);
     void revertToInitial(bool keepAliveOnExit);
     void clearError();
+    void finishCurrentVideo(const QUrl &source, bool failed);
 
     QString activeVideoPathForCurrentSlide() const;
     QString nextProxyNeededForCurrentSlide() const;
@@ -226,6 +227,8 @@ private:
 
     QProcess m_proxyProcess;
     QSet<QString> m_proxyFailed;
+    mutable QHash<QString, QString> m_thumbPathCache;
+    mutable QHash<QString, QString> m_proxyPathCache;
     QString m_activeProxyVideo;
     QString m_activeProxyTarget;
     bool m_proxyRunning = false;

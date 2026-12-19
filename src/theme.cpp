@@ -104,6 +104,7 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, 
     });
     if (!events.isEmpty())
         m_events.connectToServer(events, QIODevice::ReadOnly);
+    rebuildColorsMap();
     refreshRounding();
     reload();
 }
@@ -172,18 +173,21 @@ QColor Theme::color(const QString &key) const {
     return fallbackColors().value(key, fallbackColors().value("foreground"));
 }
 
-QVariantMap Theme::colors() const {
-    QVariantMap colors;
-    for (auto it = fallbackColors().begin(); it != fallbackColors().end(); ++it)
-        colors.insert(it.key(), it.value());
-    for (auto it = m_colors.begin(); it != m_colors.end(); ++it)
-        colors.insert(it.key(), it.value());
-    return colors;
+void Theme::rebuildColorsMap() {
+    m_colorsMap.clear();
+    for (auto it = fallbackColors().cbegin(); it != fallbackColors().cend(); ++it)
+        m_colorsMap.insert(it.key(), it.value());
+    for (auto it = m_colors.cbegin(); it != m_colors.cend(); ++it)
+        m_colorsMap.insert(it.key(), it.value());
 }
 
-// Black or white, whichever reads on the accent (WCAG relative luminance).
+// Black or white, whichever reads on the background (WCAG relative luminance).
+QColor Theme::contrastOn(const QColor &background) {
+    return luminance(background) > .179 ? QColor("black") : QColor("white");
+}
+
 QColor Theme::accentForeground() const {
-    return luminance(accent()) > .179 ? QColor("black") : QColor("white");
+    return contrastOn(accent());
 }
 
 void Theme::reload() {
@@ -209,6 +213,7 @@ void Theme::reload() {
     if (palette.colors != m_colors || light != m_light) {
         m_colors = palette.colors;
         m_light = light;
+        rebuildColorsMap();
         emit changed();
     }
 }

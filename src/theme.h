@@ -31,7 +31,7 @@ public:
     QColor accentForeground() const;
     QColor background() const { return color("background"); }
     QColor foreground() const { return color("foreground"); }
-    QVariantMap colors() const;
+    QVariantMap colors() const { return m_colorsMap; }
     bool light() const { return m_light; }
     int radius() const { return m_radius; }
 
@@ -40,17 +40,20 @@ public:
         bool light = false;
     };
     static Palette readThemeColors(const QString &path);
+    static QColor contrastOn(const QColor &background);
 
 signals:
     void changed();
 
 private:
     QColor color(const QString &key) const;
+    void rebuildColorsMap();
     void reload();
     void refreshRounding();
 
     QString m_directory;
     QHash<QString, QColor> m_colors;
+    QVariantMap m_colorsMap;
     bool m_light = false;
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;

@@ -9,47 +9,38 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <algorithm>
-#include <cmath>
 
 #include "theme.h"
 
 namespace {
 
-double luminance(const QColor &c) {
-    auto linear = [](double v) { return v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4); };
-    return .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
+const QSet<QString> &imageExtensions() {
+    static const QSet<QString> exts{"jpg", "jpeg", "png", "gif", "bmp", "webp"};
+    return exts;
 }
 
-QColor contrastOn(const QColor &bg) {
-    return luminance(bg) > .179 ? QColor("black") : QColor("white");
+const QSet<QString> &videoExtensions() {
+    static const QSet<QString> exts{"mp4", "m4v", "mov", "webm", "mkv", "avi"};
+    return exts;
 }
 
-QStringList imageExtensions() {
-    return {"jpg", "jpeg", "png", "gif", "bmp", "webp"};
-}
-
-QStringList videoExtensions() {
-    return {"mp4", "m4v", "mov", "webm", "mkv", "avi"};
-}
-
-// Stock and custom themes can ship a companion video for a still wallpaper under
-// backgrounds/<subdir>/<stem>.<video-ext> ("loops" for looping backdrops, "intros"
-// for one-shot intro transitions), matching Omarchy's wallpaper engine.
-QString findCompanionVideo(const QString &backdropPath, const QString &subdir, const QString &overlayDir) {
-    const QFileInfo info(backdropPath);
-    const QString stem = info.completeBaseName();
-    if (stem.isEmpty())
-        return {};
-    const QString stockSubdir = info.absolutePath() + "/" + subdir;
-    const QStringList dirs = overlayDir.isEmpty() ? QStringList{stockSubdir} : QStringList{overlayDir, stockSubdir};
-    for (const QString &dirPath : dirs) {
-        for (const QString &ext : videoExtensions()) {
-            const QString candidate = dirPath + "/" + stem + "." + ext;
-            if (QFileInfo::exists(candidate))
-                return candidate;
-        }
+// Index a theme's backgrounds/<subdir> once per directory (stem -> file path)
+// so backdrop discovery does O(1) lookups instead of probing every extension
+// per wallpaper image.
+void indexVideoDir(const QString &dirPath, QHash<QString, QString> &out) {
+    const QDir dir(dirPath);
+    if (!dir.exists())
+        return;
+    const auto files = dir.entryInfoList(QDir::Files | QDir::Readable, QDir::Name);
+    for (const QFileInfo &info : files) {
+        if (info.fileName().startsWith('.'))
+            continue;
+        if (!videoExtensions().contains(info.suffix().toLower()))
+            continue;
+        const QString stem = info.completeBaseName();
+        if (!stem.isEmpty())
+            out.insert(stem, info.absoluteFilePath());
     }
-    return {};
 }
 
 QString readTrimmedFile(const QString &path) {
@@ -193,6 +184,8 @@ void Backend::reload() {
                                    : QString();
     const QString prevVideoPath = activeVideoPathForCurrentSlide();
 
+    m_thumbPathCache.clear();
+    m_proxyPathCache.clear();
     discoverThemes();
 
     const QString activeSlug = readTrimmedFile(m_config.currentStateDir + "/theme.name");
@@ -220,9 +213,12 @@ void Backend::reload() {
             if (s.backdropIndex < 0)
                 continue;
             const BackdropEntry &b = t.backdrops[s.backdropIndex];
-            const QString bCanonical = QFileInfo(b.path).canonicalFilePath();
-            if (!bgPath.isEmpty() && (b.path == bgPath || (!canonicalBg.isEmpty() && bCanonical == canonicalBg)))
-                return i;
+            if (!bgPath.isEmpty()) {
+                if (b.path == bgPath)
+                    return i;
+                if (!canonicalBg.isEmpty() && QFileInfo(b.path).canonicalFilePath() == canonicalBg)
+                    return i;
+            }
             if (filenameMatch < 0 && !bgFileName.isEmpty() && QFileInfo(b.path).fileName() == bgFileName)
                 filenameMatch = i;
         }
@@ -349,7 +345,7 @@ void Backend::discoverThemes() {
         entry.background = pick("background", QColor("#0e0e10"));
         entry.foreground = pick("foreground", QColor("#e6e6e9"));
         entry.accent = pick("accent", QColor("#FFD60A"));
-        entry.accentForeground = contrastOn(entry.accent);
+        entry.accentForeground = Theme::contrastOn(entry.accent);
         entry.selection = pick("selection", QColor("#3a3a40"));
 
         const QStringList swatchKeys = {"red", "green", "yellow", "blue", "magenta", "cyan"};
@@ -361,13 +357,21 @@ void Backend::discoverThemes() {
         // Merge theme backgrounds with user overlay winning on matching
         // filenames, plus extra user backgrounds from ~/.config/omarchy/backgrounds/<slug>.
         QMap<QString, BackdropEntry> themeBackdrops;
-        const QString userThemeLoopsDir = userDir + "/backgrounds/loops";
-        const QString userThemeIntrosDir = userDir + "/backgrounds/intros";
-        auto collectBgDir = [&](const QString &bgDirPath, bool fromUserBgDir, const QString &overlayLoopsDir,
-                                const QString &overlayIntrosDir, QMap<QString, BackdropEntry> &target) {
+        QHash<QString, QString> overlayIntros;
+        QHash<QString, QString> overlayLoops;
+        indexVideoDir(userDir + "/backgrounds/intros", overlayIntros);
+        indexVideoDir(userDir + "/backgrounds/loops", overlayLoops);
+
+        auto collectBgDir = [&](const QString &bgDirPath, bool fromUserBgDir, const QHash<QString, QString> *extraIntros,
+                                const QHash<QString, QString> *extraLoops, QMap<QString, BackdropEntry> &target) {
             const QDir bgDir(bgDirPath);
             if (!bgDir.exists())
                 return;
+            QHash<QString, QString> localIntros;
+            QHash<QString, QString> localLoops;
+            indexVideoDir(bgDirPath + "/intros", localIntros);
+            indexVideoDir(bgDirPath + "/loops", localLoops);
+
             const auto files = bgDir.entryInfoList(QDir::Files | QDir::Readable, QDir::Name);
             for (const QFileInfo &info : files) {
                 if (info.fileName().startsWith('.') || !isMediaFile(info.fileName()))
@@ -380,8 +384,13 @@ void Backend::discoverThemes() {
                     b.isVideo = true;
                     b.loopPath = b.path;
                 } else {
-                    const QString intro = findCompanionVideo(b.path, QStringLiteral("intros"), overlayIntrosDir);
-                    const QString loop = findCompanionVideo(b.path, QStringLiteral("loops"), overlayLoopsDir);
+                    const QString stem = info.completeBaseName();
+                    const QString intro = (extraIntros && extraIntros->contains(stem))
+                                              ? extraIntros->value(stem)
+                                              : localIntros.value(stem);
+                    const QString loop = (extraLoops && extraLoops->contains(stem))
+                                             ? extraLoops->value(stem)
+                                             : localLoops.value(stem);
                     if (!intro.isEmpty() || !loop.isEmpty()) {
                         b.isVideo = true;
                         b.introPath = intro;
@@ -393,9 +402,9 @@ void Backend::discoverThemes() {
         };
 
         QMap<QString, BackdropEntry> extraBackdrops;
-        collectBgDir(m_config.userBackgroundsDir + "/" + slug, true, QString(), QString(), extraBackdrops);
-        collectBgDir(stockDir + "/backgrounds", false, userThemeLoopsDir, userThemeIntrosDir, themeBackdrops);
-        collectBgDir(userDir + "/backgrounds", false, QString(), QString(), themeBackdrops);
+        collectBgDir(m_config.userBackgroundsDir + "/" + slug, true, nullptr, nullptr, extraBackdrops);
+        collectBgDir(stockDir + "/backgrounds", false, &overlayIntros, &overlayLoops, themeBackdrops);
+        collectBgDir(userDir + "/backgrounds", false, nullptr, nullptr, themeBackdrops);
 
         QSet<QString> seenCanonical;
         auto appendSorted = [&](const QMap<QString, BackdropEntry> &map) {
@@ -570,37 +579,22 @@ bool Backend::navigationLocked() const {
 }
 
 void Backend::markCurrentVideoCompleted(const QUrl &source) {
-    if (source.isEmpty() || source != currentBackdropVideoUrl())
-        return;
-
-    const bool wasLocked = navigationLocked();
-    m_currentVideoCompleted = true;
-
-    const int tIdx = currentThemeIndex();
-    const int bIdx = currentBackdropIndex();
-    bool chainedToLoop = false;
-    if (tIdx >= 0 && bIdx >= 0) {
-        const BackdropEntry &b = m_themes[tIdx].backdrops[bIdx];
-        if (!m_currentIntroFinished && !b.introPath.isEmpty() && !b.loopPath.isEmpty()) {
-            m_currentIntroFinished = true;
-            chainedToLoop = true;
-        }
-    }
-
-    if (wasLocked != navigationLocked())
-        emit navigationLockChanged();
-    if (chainedToLoop) {
-        ensureVideoProxyForCurrentSlide();
-        emit currentChanged();
-    }
+    finishCurrentVideo(source, false);
 }
 
 void Backend::markCurrentVideoPlaybackFailed(const QUrl &source) {
+    finishCurrentVideo(source, true);
+}
+
+void Backend::finishCurrentVideo(const QUrl &source, bool failed) {
     if (source.isEmpty() || source != currentBackdropVideoUrl())
         return;
 
     const bool wasLocked = navigationLocked();
-    m_currentVideoFailed = true;
+    if (failed)
+        m_currentVideoFailed = true;
+    else
+        m_currentVideoCompleted = true;
 
     const int tIdx = currentThemeIndex();
     const int bIdx = currentBackdropIndex();
@@ -835,23 +829,33 @@ void Backend::clearError() {
 }
 
 QString Backend::videoThumbnailPath(const QString &videoPath) const {
+    if (const auto it = m_thumbPathCache.constFind(videoPath); it != m_thumbPathCache.constEnd())
+        return *it;
     const QFileInfo info(videoPath);
+    const QString canonical = info.canonicalFilePath();
     const QString key = QString("%1|%2|%3")
-                            .arg(info.canonicalFilePath().isEmpty() ? videoPath : info.canonicalFilePath())
+                            .arg(canonical.isEmpty() ? videoPath : canonical)
                             .arg(info.size())
                             .arg(info.lastModified().toMSecsSinceEpoch());
     const QByteArray digest = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha1).toHex();
-    return m_config.thumbnailCacheDir + "/" + QString::fromLatin1(digest) + ".jpg";
+    const QString path = m_config.thumbnailCacheDir + "/" + QString::fromLatin1(digest) + ".jpg";
+    m_thumbPathCache.insert(videoPath, path);
+    return path;
 }
 
 QString Backend::videoProxyPath(const QString &videoPath) const {
+    if (const auto it = m_proxyPathCache.constFind(videoPath); it != m_proxyPathCache.constEnd())
+        return *it;
     const QFileInfo info(videoPath);
+    const QString canonical = info.canonicalFilePath();
     const QString key = QString("v1-960p|%1|%2|%3")
-                            .arg(info.canonicalFilePath().isEmpty() ? videoPath : info.canonicalFilePath())
+                            .arg(canonical.isEmpty() ? videoPath : canonical)
                             .arg(info.size())
                             .arg(info.lastModified().toMSecsSinceEpoch());
     const QByteArray digest = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha1).toHex();
-    return m_config.thumbnailCacheDir + "/proxies/" + QString::fromLatin1(digest) + ".mp4";
+    const QString path = m_config.thumbnailCacheDir + "/proxies/" + QString::fromLatin1(digest) + ".mp4";
+    m_proxyPathCache.insert(videoPath, path);
+    return path;
 }
 
 void Backend::ensureVideoProxyForCurrentSlide() {
