@@ -18,6 +18,7 @@ Item {
     readonly property bool completedFirstPass: _completedFirstPass
     readonly property bool finishedAllLoops: maxLoops > 0 && _completedLoops >= maxLoops
     readonly property bool ready: player.hasVideo
+        && player.source === root.source
         && player.playbackState === MediaPlayer.PlayingState
         && player.mediaStatus !== MediaPlayer.NoMedia
         && player.mediaStatus !== MediaPlayer.InvalidMedia
@@ -26,11 +27,13 @@ Item {
     signal playbackFailed(url failedSource)
 
     property bool _completedFirstPass: false
+    property bool _reportedFailure: false
     property int _completedLoops: 0
     property int _maxPosition: 0
 
     function resetPassTracking() {
         _completedFirstPass = false
+        _reportedFailure = false
         _completedLoops = 0
         _maxPosition = 0
     }
@@ -39,16 +42,26 @@ Item {
         if (_completedFirstPass || root.source.toString() === "")
             return
         _completedFirstPass = true
-        root.firstPassCompleted(root.source)
+        // Defer emitting so any synchronous source swap (e.g. intro -> loop
+        // handoff) runs after MediaPlayer finishes unwinding EndOfMedia.
+        const finishedSource = root.source
+        Qt.callLater(function() { root.firstPassCompleted(finishedSource) })
+    }
+
+    function reportPlaybackFailed() {
+        if (_reportedFailure || root.source.toString() === "")
+            return
+        _reportedFailure = true
+        const failedSource = root.source
+        Qt.callLater(function() { root.playbackFailed(failedSource) })
     }
 
     function recordLoopCompleted() {
         if (root.source.toString() === "")
             return
-        const endedSource = root.source
         _completedLoops += 1
         markFirstPassCompleted()
-        if (root.source === endedSource && root.maxLoops > 0 && _completedLoops >= root.maxLoops)
+        if (root.maxLoops > 0 && _completedLoops >= root.maxLoops)
             player.stop()
     }
 
@@ -58,8 +71,13 @@ Item {
                 resetPassTracking()
                 player.stop()
                 player.source = root.source
+                return
             }
-            if (!root.finishedAllLoops && player.playbackState !== MediaPlayer.PlayingState)
+            if (!root.finishedAllLoops
+                && player.playbackState !== MediaPlayer.PlayingState
+                && (player.mediaStatus === MediaPlayer.LoadedMedia
+                    || player.mediaStatus === MediaPlayer.BufferedMedia
+                    || player.mediaStatus === MediaPlayer.EndOfMedia))
                 player.play()
         } else {
             resetPassTracking()
@@ -79,7 +97,7 @@ Item {
         videoOutput: output
 
         onPositionChanged: {
-            if (!root.playing || root.source.toString() === "" || root.finishedAllLoops)
+            if (!root.playing || root.source.toString() === "" || player.source !== root.source || root.finishedAllLoops)
                 return
             const pos = player.position
             const dur = player.duration
@@ -97,32 +115,31 @@ Item {
         }
 
         onMediaStatusChanged: {
-            if (!root.playing || player.source.toString() === "")
+            if (!root.playing || player.source.toString() === "" || player.source !== root.source)
                 return
             if (mediaStatus === MediaPlayer.LoadedMedia && !root.finishedAllLoops
                 && playbackState !== MediaPlayer.PlayingState) {
                 player.play()
             } else if (mediaStatus === MediaPlayer.EndOfMedia) {
                 if (root.maxLoops > 0) {
-                    const endedSource = root.source
                     if (root._completedLoops < root.maxLoops)
                         root._completedLoops = root.maxLoops
                     root.markFirstPassCompleted()
-                    if (root.source === endedSource)
-                        player.stop()
+                    player.stop()
                 } else {
                     root.recordLoopCompleted()
                     player.position = 0
                     player.play()
                 }
             } else if (mediaStatus === MediaPlayer.InvalidMedia) {
-                root.playbackFailed(root.source)
+                root.reportPlaybackFailed()
             }
         }
 
         onErrorOccurred: function(error, errorString) {
-            if (error !== MediaPlayer.NoError && root.playing && root.source.toString() !== "")
-                root.playbackFailed(root.source)
+            if (error !== MediaPlayer.NoError && root.playing
+                && root.source.toString() !== "" && player.source === root.source)
+                root.reportPlaybackFailed()
         }
     }
 

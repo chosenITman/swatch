@@ -648,6 +648,113 @@ private slots:
         obj->setProperty("playing", false);
     }
 
+    void backdropVideoHandsOffFromIntroToFourPassLoop() {
+        QTemporaryDir dir;
+        const QString introClip = dir.filePath("intro.mp4");
+        const QString loopClip = dir.filePath("loop.mp4");
+        auto makeClip = [&](const QString &path, const QString &color, const QString &duration) {
+            QProcess ffmpeg;
+            ffmpeg.start("ffmpeg", {"-v", "error", "-y", "-f", "lavfi",
+                                    "-i", QString("color=c=%1:s=160x90:d=%2").arg(color, duration),
+                                    "-c:v", "libx264", "-pix_fmt", "yuv420p", path});
+            return ffmpeg.waitForFinished(10000) && ffmpeg.exitCode() == 0;
+        };
+        QVERIFY(makeClip(introClip, "purple", "0.4"));
+        QVERIFY(makeClip(loopClip, "green", "0.4"));
+
+        // Mirror Main.qml: swap maxLoops and source synchronously inside the
+        // firstPassCompleted handler so any MediaPlayer EndOfMedia re-entrancy bug fails.
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Item {
+                property url introUrl
+                property url loopUrl
+                property bool introDone: false
+                property int passCount: 0
+                property url lastPassedUrl
+                readonly property alias video: bv
+
+                BackdropVideo {
+                    id: bv
+                    maxLoops: parent.introDone ? 4 : 1
+                    source: parent.introDone ? parent.loopUrl : parent.introUrl
+                    playing: true
+                    onFirstPassCompleted: function(finishedSource) {
+                        parent.passCount += 1
+                        parent.lastPassedUrl = finishedSource
+                        if (!parent.introDone)
+                            parent.introDone = true
+                    }
+                }
+            }
+        )", QUrl("qrc:/IntroLoopHandoffTest.qml"));
+        QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+
+        const QUrl introUrl = QUrl::fromLocalFile(introClip);
+        const QUrl loopUrl = QUrl::fromLocalFile(loopClip);
+        std::unique_ptr<QObject> host(component.createWithInitialProperties({
+            {"introUrl", introUrl},
+            {"loopUrl", loopUrl},
+        }));
+        QVERIFY2(host != nullptr, qPrintable(component.errorString()));
+        auto *video = host->property("video").value<QObject *>();
+        QVERIFY(video != nullptr);
+
+        // Intro completes once and hands off cleanly to the 4-pass loop clip.
+        QTRY_VERIFY_WITH_TIMEOUT(host->property("introDone").toBool(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(host->property("passCount").toInt(), 2, 5000);
+        QCOMPARE(host->property("lastPassedUrl").toUrl(), loopUrl);
+        QTRY_VERIFY_WITH_TIMEOUT(video->property("finishedAllLoops").toBool(), 6000);
+        QCOMPARE(video->property("completedLoops").toInt(), 4);
+        QTRY_VERIFY_WITH_TIMEOUT(!video->property("ready").toBool(), 2000);
+        video->setProperty("playing", false);
+    }
+
+    void backdropVideoSwitchesCleanlyMidLoop() {
+        QTemporaryDir dir;
+        const QString loopClip = dir.filePath("loop.mp4");
+        const QString nextIntro = dir.filePath("next-intro.mp4");
+        auto makeClip = [&](const QString &path, const QString &color, const QString &duration) {
+            QProcess ffmpeg;
+            ffmpeg.start("ffmpeg", {"-v", "error", "-y", "-f", "lavfi",
+                                    "-i", QString("color=c=%1:s=160x90:d=%2").arg(color, duration),
+                                    "-c:v", "libx264", "-pix_fmt", "yuv420p", path});
+            return ffmpeg.waitForFinished(10000) && ffmpeg.exitCode() == 0;
+        };
+        QVERIFY(makeClip(loopClip, "blue", "1.5"));
+        QVERIFY(makeClip(nextIntro, "orange", "0.5"));
+
+        QQmlEngine engine;
+        QQmlComponent component(&engine, QUrl("qrc:/BackdropVideo.qml"));
+        QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> obj(component.create());
+        QVERIFY2(obj != nullptr, qPrintable(component.errorString()));
+
+        QSignalSpy passSpy(obj.get(), SIGNAL(firstPassCompleted(QUrl)));
+        QVERIFY(passSpy.isValid());
+
+        // Start playing a 4-loop clip, then interrupt it mid-playback by switching
+        // to another clip with maxLoops = 1 (matching pressing Right during a loop).
+        obj->setProperty("maxLoops", 4);
+        obj->setProperty("source", QUrl::fromLocalFile(loopClip));
+        obj->setProperty("playing", true);
+        QTRY_VERIFY_WITH_TIMEOUT(obj->property("ready").toBool(), 5000);
+        QTest::qWait(250);
+
+        const QUrl nextUrl = QUrl::fromLocalFile(nextIntro);
+        obj->setProperty("maxLoops", 1);
+        obj->setProperty("source", nextUrl);
+
+        // The new clip must load, play to completion, and emit firstPassCompleted.
+        QTRY_COMPARE_WITH_TIMEOUT(passSpy.count(), 1, 5000);
+        QCOMPARE(passSpy.at(0).at(0).toUrl(), nextUrl);
+        QVERIFY(obj->property("finishedAllLoops").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(!obj->property("ready").toBool(), 2000);
+        obj->setProperty("playing", false);
+    }
+
     void omarchyApplierRunsThemeAndBackdropScripts() {
         QTemporaryDir dir;
         const QString stateDir = dir.filePath("state");
