@@ -35,6 +35,33 @@ ApplicationWindow {
     property int revealModeIndex: 0
     readonly property string revealMode: revealModes[revealModeIndex]
     property int lastSlideIndex: -1
+    property bool themeGridOpen: false
+
+    function toggleThemeGrid() {
+        if (themeGridOpen) {
+            themeGridOpen = false
+            return
+        }
+        if (backend.themeCount <= 0 || backend.navigationLocked)
+            return
+        backend.ensureThemeGridThumbnails()
+        themeGrid.currentIndex = Math.max(0, backend.currentThemeIndex)
+        themeGridOpen = true
+        themeGrid.positionViewAtIndex(themeGrid.currentIndex, GridView.Contain)
+    }
+
+    function pickThemeFromGrid(themeIndex) {
+        themeGridOpen = false
+        backend.selectTheme(themeIndex)
+    }
+
+    function moveThemeGrid(delta) {
+        if (themeGrid.count <= 0)
+            return
+        const next = Math.max(0, Math.min(themeGrid.count - 1, themeGrid.currentIndex + delta))
+        themeGrid.currentIndex = next
+        themeGrid.positionViewAtIndex(next, GridView.Contain)
+    }
 
     function cycleRevealMode() {
         revealModeIndex = (revealModeIndex + 1) % revealModes.length
@@ -110,20 +137,28 @@ ApplicationWindow {
         return ""
     }
 
-    Shortcut { sequence: "Right"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.nextSlide() }
-    Shortcut { sequence: "Left"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.previousSlide() }
-    Shortcut { sequence: "Up"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.nextTheme() }
-    Shortcut { sequence: "Down"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.previousTheme() }
-    Shortcut { sequence: "PgUp"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.nextTheme() }
-    Shortcut { sequence: "PgDown"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.previousTheme() }
-    Shortcut { sequence: "Return"; enabled: !help.opened && backend.hasSlides; onActivated: backend.keepAndExit() }
-    Shortcut { sequence: "Enter"; enabled: !help.opened && backend.hasSlides; onActivated: backend.keepAndExit() }
+    Shortcut { sequence: "Right"; enabled: !help.opened && !win.themeGridOpen && !backend.navigationLocked; onActivated: backend.nextSlide() }
+    Shortcut { sequence: "Left"; enabled: !help.opened && !win.themeGridOpen && !backend.navigationLocked; onActivated: backend.previousSlide() }
+    Shortcut { sequence: "Up"; enabled: !help.opened && !win.themeGridOpen && !backend.navigationLocked; onActivated: backend.nextTheme() }
+    Shortcut { sequence: "Down"; enabled: !help.opened && !win.themeGridOpen && !backend.navigationLocked; onActivated: backend.previousTheme() }
+    Shortcut { sequence: "PgUp"; enabled: !help.opened && !win.themeGridOpen && !backend.navigationLocked; onActivated: backend.nextTheme() }
+    Shortcut { sequence: "PgDown"; enabled: !help.opened && !win.themeGridOpen && !backend.navigationLocked; onActivated: backend.previousTheme() }
+    Shortcut { sequence: "Right"; enabled: !help.opened && win.themeGridOpen; onActivated: win.moveThemeGrid(win.rightToLeft ? -1 : 1) }
+    Shortcut { sequence: "Left"; enabled: !help.opened && win.themeGridOpen; onActivated: win.moveThemeGrid(win.rightToLeft ? 1 : -1) }
+    Shortcut { sequence: "Down"; enabled: !help.opened && win.themeGridOpen; onActivated: win.moveThemeGrid(themeGrid.columns) }
+    Shortcut { sequence: "Up"; enabled: !help.opened && win.themeGridOpen; onActivated: win.moveThemeGrid(-themeGrid.columns) }
+    Shortcut { sequence: "Return"; enabled: !help.opened && win.themeGridOpen && themeGrid.count > 0; onActivated: win.pickThemeFromGrid(themeGrid.currentIndex) }
+    Shortcut { sequence: "Enter"; enabled: !help.opened && win.themeGridOpen && themeGrid.count > 0; onActivated: win.pickThemeFromGrid(themeGrid.currentIndex) }
+    Shortcut { sequence: "Return"; enabled: !help.opened && !win.themeGridOpen && backend.hasSlides; onActivated: backend.keepAndExit() }
+    Shortcut { sequence: "Enter"; enabled: !help.opened && !win.themeGridOpen && backend.hasSlides; onActivated: backend.keepAndExit() }
+    Shortcut { sequence: "G"; enabled: !help.opened && backend.themeCount > 0 && (win.themeGridOpen || !backend.navigationLocked); onActivated: win.toggleThemeGrid() }
     Shortcut { sequence: "Space"; enabled: !help.opened; onActivated: backend.toggleLivePreview() }
-    Shortcut { sequence: "T"; enabled: !help.opened; onActivated: win.cycleRevealMode() }
-    Shortcut { sequence: "Home"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.goToInitial() }
+    Shortcut { sequence: "T"; enabled: !help.opened && !win.themeGridOpen; onActivated: win.cycleRevealMode() }
+    Shortcut { sequence: "Home"; enabled: !help.opened && !win.themeGridOpen && !backend.navigationLocked; onActivated: backend.goToInitial() }
     Shortcut { sequence: "R"; enabled: !help.opened; onActivated: backend.reload() }
     Shortcut { sequence: "?"; onActivated: help.opened ? help.close() : help.open() }
-    Shortcut { sequence: "Escape"; enabled: !help.opened; onActivated: backend.cancelAndExit() }
+    Shortcut { sequence: "Escape"; enabled: !help.opened && win.themeGridOpen; onActivated: win.themeGridOpen = false }
+    Shortcut { sequence: "Escape"; enabled: !help.opened && !win.themeGridOpen; onActivated: backend.cancelAndExit() }
     Shortcut { sequence: "Q"; enabled: !help.opened; onActivated: backend.cancelAndExit() }
 
     Timer {
@@ -142,7 +177,7 @@ ApplicationWindow {
         WheelHandler {
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             onWheel: function(event) {
-                if (help.opened || wheelCooldown.running || !backend.hasSlides || backend.navigationLocked)
+                if (help.opened || win.themeGridOpen || wheelCooldown.running || !backend.hasSlides || backend.navigationLocked)
                     return
                 const delta = Math.abs(event.angleDelta.x) > Math.abs(event.angleDelta.y)
                     ? event.angleDelta.x
@@ -245,11 +280,47 @@ ApplicationWindow {
                     }
                 }
 
+                // All-themes thumbnail overview toggle pill.
+                Rectangle {
+                    id: themesToggle
+                    objectName: "themesToggle"
+                    visible: backend.themeCount > 1
+                    opacity: backend.navigationLocked && !win.themeGridOpen ? 0.35 : 1.0
+                    Behavior on opacity { NumberAnimation { duration: 150 } }
+                    radius: theme.radius
+                    color: win.themeGridOpen
+                        ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
+                        : (themesMouse.containsMouse && !backend.navigationLocked ? win.surfaceColor : "transparent")
+                    border.color: win.themeGridOpen ? theme.accent : win.borderColor
+                    border.width: 1
+                    implicitWidth: Math.max(118, themesLabel.implicitWidth + 20)
+                    implicitHeight: 36
+
+                    Label {
+                        id: themesLabel
+                        objectName: "themesLabel"
+                        anchors.centerIn: parent
+                        text: qsTr("Themes")
+                        font.pixelSize: 13
+                        font.bold: win.themeGridOpen
+                        color: win.themeGridOpen ? theme.foreground : win.mutedColor
+                    }
+
+                    MouseArea {
+                        id: themesMouse
+                        anchors.fill: parent
+                        enabled: win.themeGridOpen || !backend.navigationLocked
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: win.toggleThemeGrid()
+                    }
+                }
+
                 // Active video status pill (uniform header box size).
                 Rectangle {
                     id: videoBadge
                     objectName: "videoBadge"
-                    visible: backend.hasSlides && backend.currentBackdropIsVideo
+                    visible: !win.themeGridOpen && backend.hasSlides && backend.currentBackdropIsVideo
                     radius: theme.radius
                     color: backend.navigationLocked
                         ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
@@ -412,6 +483,7 @@ ApplicationWindow {
             Rectangle {
                 id: heroFrame
                 objectName: "heroFrame"
+                visible: !win.themeGridOpen
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 radius: theme.radius
@@ -606,7 +678,7 @@ ApplicationWindow {
                 Binding {
                     target: videoLoader.item
                     property: "playing"
-                    value: backend.videoPlaybackEnabled && backend.currentBackdropIsVideo && win.visible
+                    value: backend.videoPlaybackEnabled && backend.currentBackdropIsVideo && win.visible && !win.themeGridOpen
                     when: videoLoader.status === Loader.Ready
                 }
 
@@ -818,11 +890,225 @@ ApplicationWindow {
                 }
             }
 
+            // All-themes thumbnail overview grid (toggled via G or the Themes pill).
+            Rectangle {
+                id: themeGridFrame
+                objectName: "themeGridFrame"
+                visible: win.themeGridOpen
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                radius: theme.radius
+                color: win.surfaceColor
+                border.color: win.borderColor
+                border.width: 1
+                clip: true
+
+                GridView {
+                    id: themeGrid
+                    objectName: "themeGrid"
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    readonly property int columns: Math.max(3, Math.floor(Math.max(1, width) / 240))
+                    cellWidth: width / columns
+                    cellHeight: Math.round((cellWidth - 12) * 0.5625) + 54
+                    model: backend.themes
+
+                    ScrollBar.vertical: ScrollBar {
+                        policy: ScrollBar.AsNeeded
+                    }
+
+                    delegate: Item {
+                        required property var modelData
+                        required property int index
+                        width: themeGrid.cellWidth
+                        height: themeGrid.cellHeight
+
+                        readonly property bool isCurrentTheme: modelData.themeIndex === backend.currentThemeIndex
+                        readonly property bool isFocused: index === themeGrid.currentIndex
+
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            radius: Math.min(6, theme.radius)
+                            color: theme.background
+                            border.color: isFocused || isCurrentTheme || cardMouse.containsMouse
+                                ? theme.accent
+                                : win.borderColor
+                            border.width: isFocused || isCurrentTheme ? 2 : 1
+                            clip: true
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: isFocused || isCurrentTheme ? 2 : 1
+                                spacing: 0
+
+                                // 16:9 thumbnail preview (or palette card for backdrop-less themes).
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    color: modelData.background
+                                    clip: true
+
+                                    Image {
+                                        anchors.fill: parent
+                                        visible: modelData.previewUrl.toString() !== ""
+                                        source: modelData.previewUrl
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        sourceSize.width: 480
+                                        sourceSize.height: 270
+                                        cache: true
+                                    }
+
+                                    // Fallback palette showcase when a theme has no backdrops.
+                                    ColumnLayout {
+                                        anchors.centerIn: parent
+                                        spacing: 8
+                                        visible: modelData.previewUrl.toString() === ""
+
+                                        Label {
+                                            Layout.alignment: Qt.AlignHCenter
+                                            text: modelData.name
+                                            color: modelData.foreground
+                                            font.pixelSize: 15
+                                            font.bold: true
+                                        }
+                                        RowLayout {
+                                            Layout.alignment: Qt.AlignHCenter
+                                            spacing: 5
+                                            Repeater {
+                                                model: modelData.swatches
+                                                delegate: Rectangle {
+                                                    required property var modelData
+                                                    Layout.preferredWidth: 14
+                                                    Layout.preferredHeight: 14
+                                                    radius: 3
+                                                    color: modelData
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        visible: modelData.isCustom
+                                        anchors.top: parent.top
+                                        anchors.right: parent.right
+                                        anchors.margins: 6
+                                        radius: Math.min(3, theme.radius)
+                                        color: Qt.rgba(0, 0, 0, 0.72)
+                                        implicitWidth: gridCustomLabel.implicitWidth + 10
+                                        implicitHeight: gridCustomLabel.implicitHeight + 4
+
+                                        Label {
+                                            id: gridCustomLabel
+                                            anchors.centerIn: parent
+                                            text: qsTr("Custom")
+                                            color: "white"
+                                            font.pixelSize: 10
+                                            font.bold: true
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        visible: modelData.hasVideo
+                                        anchors.right: parent.right
+                                        anchors.bottom: parent.bottom
+                                        anchors.margins: 6
+                                        radius: Math.min(3, theme.radius)
+                                        color: Qt.rgba(0, 0, 0, 0.72)
+                                        implicitWidth: gridVideoLabel.implicitWidth + 10
+                                        implicitHeight: gridVideoLabel.implicitHeight + 4
+
+                                        Label {
+                                            id: gridVideoLabel
+                                            anchors.centerIn: parent
+                                            text: "▶"
+                                            color: "white"
+                                            font.pixelSize: 10
+                                        }
+                                    }
+                                }
+
+                                // Theme name + mini color swatch strip.
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 46
+                                    color: isFocused
+                                        ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
+                                        : theme.background
+
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 10
+                                        anchors.rightMargin: 10
+                                        anchors.topMargin: 5
+                                        anchors.bottomMargin: 5
+                                        spacing: 4
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: modelData.name
+                                                font.pixelSize: 14
+                                                font.bold: true
+                                                color: theme.foreground
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Label {
+                                                visible: modelData.backdropCount > 0
+                                                text: win.formatCount(modelData.backdropCount)
+                                                font.pixelSize: 11
+                                                color: win.mutedColor
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            spacing: 4
+                                            Repeater {
+                                                model: [
+                                                    modelData.background,
+                                                    modelData.foreground,
+                                                    modelData.accent
+                                                ].concat(modelData.swatches)
+                                                delegate: Rectangle {
+                                                    required property var modelData
+                                                    Layout.preferredWidth: 10
+                                                    Layout.preferredHeight: 10
+                                                    radius: 2
+                                                    color: modelData
+                                                    border.color: win.borderColor
+                                                    border.width: 1
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            MouseArea {
+                                id: cardMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onEntered: themeGrid.currentIndex = index
+                                onClicked: win.pickThemeFromGrid(modelData.themeIndex)
+                            }
+                        }
+                    }
+                }
+            }
+
             // Palette strip for the browsed theme + clickable prev/next theme buttons.
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 12
-                visible: backend.hasSlides
+                visible: backend.hasSlides && !win.themeGridOpen
 
                 RowLayout {
                     spacing: 6
@@ -921,7 +1207,7 @@ ApplicationWindow {
             ListView {
                 id: filmstrip
                 objectName: "filmstrip"
-                visible: backend.backdropCount > 0
+                visible: backend.backdropCount > 0 && !win.themeGridOpen
                 opacity: backend.navigationLocked ? 0.45 : 1.0
                 Behavior on opacity { NumberAnimation { duration: 150 } }
                 Layout.fillWidth: true
@@ -996,7 +1282,9 @@ ApplicationWindow {
             // Quiet keyboard legend along the bottom.
             Label {
                 Layout.fillWidth: true
-                text: qsTr("← / → Browse backdrops  ·  ↑ Next / ↓ Previous theme  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts")
+                text: win.themeGridOpen
+                    ? qsTr("← / → / ↑ / ↓ Select theme  ·  Enter Open theme  ·  G or Esc Back")
+                    : qsTr("← / → Browse backdrops  ·  ↑ Next / ↓ Previous theme  ·  G Themes  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts")
                 font.pixelSize: 16
                 color: win.mutedColor
                 horizontalAlignment: Text.AlignLeft
@@ -1036,6 +1324,7 @@ ApplicationWindow {
                 model: [
                     { keys: "← / →", action: qsTr("Previous or next backdrop and theme") },
                     { keys: "↑ / ↓", action: qsTr("Next or previous theme") },
+                    { keys: "G", action: qsTr("Show all themes grid") },
                     { keys: "Enter", action: qsTr("Keep theme and exit") },
                     { keys: "Space", action: qsTr("Toggle live desktop preview") },
                     { keys: "T", action: qsTr("Cycle backdrop reveal effect") },

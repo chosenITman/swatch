@@ -970,6 +970,36 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
+    void themesGridExposesAllThemesAndSelectThemeJumps() {
+        QTemporaryDir dir;
+        Backend::Config cfg = makeSampleFixture(dir);
+        auto applierOwned = std::make_unique<FakeApplier>();
+        Backend backend(cfg, std::move(applierOwned));
+
+        const QVariantList themes = backend.themes();
+        QCOMPARE(themes.size(), 3);
+        const QVariantMap first = themes[0].toMap();
+        QCOMPARE(first.value("slug").toString(), QString("alpha"));
+        QCOMPARE(first.value("name").toString(), QString("Alpha"));
+        QCOMPARE(first.value("backdropCount").toInt(), 2);
+        QVERIFY(first.value("previewUrl").toUrl().isValid());
+        QVERIFY(!first.value("previewUrl").toUrl().isEmpty());
+        QCOMPARE(first.value("swatches").toList().size(), 6);
+
+        const QVariantMap paletteOnly = themes[2].toMap();
+        QCOMPARE(paletteOnly.value("slug").toString(), QString("minimal-slate"));
+        QCOMPARE(paletteOnly.value("backdropCount").toInt(), 0);
+        QVERIFY(paletteOnly.value("isCustom").toBool());
+        QVERIFY(paletteOnly.value("previewUrl").toUrl().isEmpty());
+
+        backend.selectTheme(0);
+        QCOMPARE(backend.currentThemeSlug(), QString("alpha"));
+        QCOMPARE(backend.currentBackdropIndex(), 0);
+
+        backend.selectTheme(2);
+        QCOMPARE(backend.currentThemeSlug(), QString("minimal-slate"));
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
@@ -1057,6 +1087,31 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
         QVERIFY(window->isVisible());
+
+        // G opens the all-themes thumbnail grid; Escape closes it without quitting.
+        auto *themeGridFrame = item(window->contentItem(), "themeGridFrame");
+        auto *themeGrid = item(window->contentItem(), "themeGrid");
+        QVERIFY(themeGridFrame);
+        QVERIFY(themeGrid);
+        QVERIFY(!themeGridFrame->isVisible());
+        QTest::keyClick(window, Qt::Key_G);
+        QVERIFY(themeGridFrame->isVisible());
+        QCOMPARE(themeGrid->property("count").toInt(), 3);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(!themeGridFrame->isVisible());
+        QVERIFY(window->isVisible());
+
+        // G + Left + Return selects the previous theme (beta-night) from the grid and closes it.
+        QTest::keyClick(window, Qt::Key_G);
+        QVERIFY(themeGridFrame->isVisible());
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(!themeGridFrame->isVisible());
+        QCOMPARE(title->property("text").toString(), QString("Beta Night"));
+
+        // Move back to minimal-slate so the final Return assertion checks it.
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(title->property("text").toString(), QString("Minimal Slate"));
 
         // Return keeps the selected theme and closes the window.
         QTest::keyClick(window, Qt::Key_Return);

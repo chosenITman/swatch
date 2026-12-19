@@ -24,13 +24,16 @@
   "Previous or next backdrop and theme": "Forrige eller næste baggrund og tema",
   "Reload themes": "Genindlæs temaer",
   "Shortcuts": "Genveje",
+  "Show all themes grid": "Vis gitter over alle temaer",
   "Show or hide the shortcuts": "Vis eller skjul genveje",
   "Slide": "Glid",
   "Theme %1 of %2": "Tema %1 af %2",
+  "Themes": "Temaer",
   "Toggle live desktop preview": "Slå live-forhåndsvisning til eller fra",
   "Video": "Video",
   "Video · %1s": "Video · %1s",
   "Wipe": "Stryg",
   "Zoom": "Zoom",
-  "← / → Browse backdrops  ·  ↑ Next / ↓ Previous theme  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts": "← / → Gennemse baggrunde  ·  ↑ Næste / ↓ Forrige tema  ·  Enter Behold og afslut  ·  Esc Annuller  ·  ? Genveje"
+  "← / → / ↑ / ↓ Select theme  ·  Enter Open theme  ·  G or Esc Back": "← / → / ↑ / ↓ Vælg tema  ·  Enter Åbn tema  ·  G eller Esc Tilbage",
+  "← / → Browse backdrops  ·  ↑ Next / ↓ Previous theme  ·  G Themes  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts": "← / → Gennemse baggrunde  ·  ↑ Næste / ↓ Forrige tema  ·  G Temaer  ·  Enter Behold og afslut  ·  Esc Annuller  ·  ? Genveje"
 }

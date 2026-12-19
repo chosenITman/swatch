@@ -24,13 +24,16 @@
   "Previous or next backdrop and theme": "الخلفية والسمة السابقة أو التالية",
   "Reload themes": "إعادة تحميل السمات",
   "Shortcuts": "الاختصارات",
+  "Show all themes grid": "عرض شبكة جميع السمات",
   "Show or hide the shortcuts": "إظهار أو إخفاء الاختصارات",
   "Slide": "انزلاق",
   "Theme %1 of %2": "السمة %1 من %2",
+  "Themes": "السمات",
   "Toggle live desktop preview": "تبديل المعاينة المباشرة لسطح المكتب",
   "Video": "فيديو",
   "Video · %1s": "فيديو · %1ث",
   "Wipe": "مسح",
   "Zoom": "تكبير",
-  "← / → Browse backdrops  ·  ↑ Next / ↓ Previous theme  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts": "← / → تصفح الخلفيات  ·  ↑ السمة التالية / ↓ السابقة  ·  Enter اعتماد وخروج  ·  Esc إلغاء  ·  ? الاختصارات"
+  "← / → / ↑ / ↓ Select theme  ·  Enter Open theme  ·  G or Esc Back": "← / → / ↑ / ↓ اختر سمة  ·  Enter فتح السمة  ·  G أو Esc رجوع",
+  "← / → Browse backdrops  ·  ↑ Next / ↓ Previous theme  ·  G Themes  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts": "← / → تصفح الخلفيات  ·  ↑ السمة التالية / ↓ السابقة  ·  G السمات  ·  Enter اعتماد وخروج  ·  Esc إلغاء  ·  ? الاختصارات"
 }

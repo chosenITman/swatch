@@ -272,6 +272,7 @@ void Backend::reload() {
     ensureVideoThumbnailsForCurrentTheme();
     ensureVideoProxyForCurrentSlide();
     emit slidesChanged();
+    emit themesChanged();
     emit currentChanged();
     emit navigationLockChanged();
     emit filmstripChanged();
@@ -665,6 +666,38 @@ QVariantList Backend::currentThemeBackdrops() const {
     return result;
 }
 
+QVariantList Backend::themes() const {
+    QVariantList result;
+    result.reserve(m_themes.size());
+    for (int i = 0; i < m_themes.size(); ++i) {
+        const ThemeEntry &t = m_themes[i];
+        QUrl previewUrl;
+        bool hasVideo = false;
+        for (const BackdropEntry &b : t.backdrops) {
+            if (b.isVideo)
+                hasVideo = true;
+            if (previewUrl.isEmpty())
+                previewUrl = previewUrlForBackdrop(b);
+        }
+        QVariantMap item;
+        item.insert("themeIndex", i);
+        item.insert("slideIndex", t.firstSlideIndex);
+        item.insert("slug", t.slug);
+        item.insert("name", t.displayName);
+        item.insert("isCustom", t.isCustom);
+        item.insert("isLight", t.isLight);
+        item.insert("backdropCount", t.backdrops.size());
+        item.insert("hasVideo", hasVideo);
+        item.insert("previewUrl", previewUrl);
+        item.insert("background", t.background);
+        item.insert("foreground", t.foreground);
+        item.insert("accent", t.accent);
+        item.insert("swatches", t.swatches);
+        result.append(item);
+    }
+    return result;
+}
+
 void Backend::setLivePreview(bool enabled) {
     if (m_livePreview == enabled)
         return;
@@ -718,6 +751,27 @@ void Backend::selectSlide(int index) {
     if (index < 0 || index >= m_slides.size() || index == m_currentSlideIndex || navigationLocked())
         return;
     setCurrentSlideInternal(index, true);
+}
+
+void Backend::selectTheme(int themeIndex) {
+    if (themeIndex < 0 || themeIndex >= m_themes.size() || navigationLocked())
+        return;
+    const int target = m_themes[themeIndex].firstSlideIndex;
+    if (target == m_currentSlideIndex)
+        return;
+    setCurrentSlideInternal(target, true);
+}
+
+void Backend::ensureThemeGridThumbnails() {
+    if (m_config.ffmpegCmd.isEmpty())
+        return;
+    for (const ThemeEntry &t : m_themes) {
+        if (t.backdrops.isEmpty())
+            continue;
+        const BackdropEntry &first = t.backdrops.first();
+        if (first.isVideo && first.loopPath == first.path)
+            queueVideoThumbnail(first.path, false);
+    }
 }
 
 void Backend::goToInitial() {
@@ -993,6 +1047,7 @@ void Backend::finishThumbJob(int exitCode, QProcess::ExitStatus exitStatus) {
         m_thumbPending.remove(m_activeThumbJob.videoPath);
         emit currentChanged();
         emit filmstripChanged();
+        emit themesChanged();
     } else {
         QFile::remove(part);
         if (!m_activeThumbJob.retryAtZero) {

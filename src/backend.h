@@ -43,6 +43,7 @@ class Backend : public QObject {
     Q_PROPERTY(QColor previewSelection READ previewSelection NOTIFY currentChanged)
     Q_PROPERTY(QVariantList previewSwatches READ previewSwatches NOTIFY currentChanged)
     Q_PROPERTY(QVariantList currentThemeBackdrops READ currentThemeBackdrops NOTIFY filmstripChanged)
+    Q_PROPERTY(QVariantList themes READ themes NOTIFY themesChanged)
     Q_PROPERTY(bool livePreview READ livePreview WRITE setLivePreview NOTIFY livePreviewChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool hasChanges READ hasChanges NOTIFY appliedStateChanged)
@@ -103,6 +104,7 @@ public:
     QColor previewSelection() const;
     QVariantList previewSwatches() const;
     QVariantList currentThemeBackdrops() const;
+    QVariantList themes() const;
 
     bool livePreview() const { return m_livePreview; }
     void setLivePreview(bool enabled);
@@ -119,6 +121,8 @@ public:
     Q_INVOKABLE void nextTheme();
     Q_INVOKABLE void previousTheme();
     Q_INVOKABLE void selectSlide(int index);
+    Q_INVOKABLE void selectTheme(int themeIndex);
+    Q_INVOKABLE void ensureThemeGridThumbnails();
     Q_INVOKABLE void goToInitial();
     Q_INVOKABLE void toggleLivePreview();
     Q_INVOKABLE void keepAndExit();
@@ -131,6 +135,7 @@ signals:
     void currentChanged();
     void navigationLockChanged();
     void filmstripChanged();
+    void themesChanged();
     void livePreviewChanged();
     void busyChanged();
     void appliedStateChanged();

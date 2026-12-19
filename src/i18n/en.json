@@ -24,13 +24,16 @@
   "Previous or next backdrop and theme": "Previous or next backdrop and theme",
   "Reload themes": "Reload themes",
   "Shortcuts": "Shortcuts",
+  "Show all themes grid": "Show all themes grid",
   "Show or hide the shortcuts": "Show or hide the shortcuts",
   "Slide": "Slide",
   "Theme %1 of %2": "Theme %1 of %2",
+  "Themes": "Themes",
   "Toggle live desktop preview": "Toggle live desktop preview",
   "Video": "Video",
   "Video · %1s": "Video · %1s",
   "Wipe": "Wipe",
   "Zoom": "Zoom",
-  "← / → Browse backdrops  ·  ↑ Next / ↓ Previous theme  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts": "← / → Browse backdrops  ·  ↑ Next / ↓ Previous theme  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts"
+  "← / → / ↑ / ↓ Select theme  ·  Enter Open theme  ·  G or Esc Back": "← / → / ↑ / ↓ Select theme  ·  Enter Open theme  ·  G or Esc Back",
+  "← / → Browse backdrops  ·  ↑ Next / ↓ Previous theme  ·  G Themes  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts": "← / → Browse backdrops  ·  ↑ Next / ↓ Previous theme  ·  G Themes  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts"
 }

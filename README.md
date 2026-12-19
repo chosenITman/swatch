@@ -4,11 +4,14 @@ Scroll through all of your Omarchy themes and backdrops from the keyboard, then 
 
 ![Swatch](screenshot.png)
 
+![Swatch all-themes grid](screenshot-grid.png)
+
 ## What it does
 
 - Loads every installed Omarchy theme (stock themes in `/usr/share/omarchy/themes`, custom themes and overlays in `~/.config/omarchy/themes`, and extra user backdrops in `~/.config/omarchy/backgrounds/<theme>`) into one continuous strip, respecting `omarchy-theme-available`.
 - Starts right on your currently active theme and backdrop.
 - Pressing **←** or **→** (or scrolling with the mouse wheel / clicking the filmstrip) moves smoothly through each backdrop of a theme and seamlessly into the previous or next theme, wrapping around continuously.
+- Press **G** (or click the **Themes** pill) to open a full thumbnail grid of every installed theme with its preview image, name, and color swatches, then click or press **Enter** to jump straight to any theme.
 - Live desktop preview updates Omarchy as you browse (`omarchy-theme-set` and `omarchy-theme-bg-set`, debounced off the UI thread so rapid arrow presses stay snappy), and **Esc** or **Q** restores your starting theme and backdrop if you cancel.
 - Press **Space** to toggle between live desktop preview and in-app preview only.
 - Plays companion video backdrops right inside the preview window — standalone video files (`.mp4`, `.webm`, etc.), Omarchy's one-shot `backgrounds/intros/<stem>.<ext>` transitions, and `backgrounds/loops/<stem>.<ext>` loops paired with static `.webp` wallpapers:
@@ -25,6 +28,7 @@ Scroll through all of your Omarchy themes and backdrops from the keyboard, then 
 | --- | --- |
 | `←` / `→` | Previous or next backdrop and theme |
 | `↑` / `↓` (or `PgUp` / `PgDn`) | Next or previous theme |
+| `G` | Show or hide the all-themes thumbnail grid |
 | `Enter` | Keep the current theme and backdrop, then exit |
 | `Space` | Toggle live desktop preview on or off |
 | `T` | Cycle backdrop reveal effect (Wipe, Fade, Slide, Zoom, Instant) |
