@@ -6,13 +6,15 @@ Scroll through all of your Omarchy themes and backdrops from the keyboard, then 
 
 ## What it does
 
-- Loads every installed Omarchy theme (stock themes, custom themes in `~/.config/omarchy/themes`, and extra user backdrops in `~/.config/omarchy/backgrounds/<theme>`) into one continuous strip.
+- Loads every installed Omarchy theme (stock themes in `/usr/share/omarchy/themes`, custom themes and overlays in `~/.config/omarchy/themes`, and extra user backdrops in `~/.config/omarchy/backgrounds/<theme>`) into one continuous strip, respecting `omarchy-theme-available`.
 - Starts right on your currently active theme and backdrop.
-- Pressing **←** or **→** moves smoothly through each backdrop of a theme and seamlessly into the previous or next theme.
-- Live desktop preview updates Omarchy as you browse (debounced so rapid arrow presses stay snappy), and **Esc** or **Q** restores your starting theme and backdrop if you cancel.
-- Press **Space** to switch between live desktop preview and in-app preview only.
-- Plays looping video backdrops (`.mp4`, `.webm`, etc.) right inside the preview window, loading `QtMultimedia` lazily on the first video so startup stays instant.
-- Follows the Omarchy theme, Hyprland corner rounding, and display language live.
+- Pressing **←** or **→** (or scrolling with the mouse wheel / clicking the filmstrip) moves smoothly through each backdrop of a theme and seamlessly into the previous or next theme, wrapping around continuously.
+- Live desktop preview updates Omarchy as you browse (`omarchy-theme-set` and `omarchy-theme-bg-set`, debounced off the UI thread so rapid arrow presses stay snappy), and **Esc** or **Q** restores your starting theme and backdrop if you cancel.
+- Press **Space** to toggle between live desktop preview and in-app preview only.
+- Plays looping video backdrops right inside the preview window — both standalone video files (`.mp4`, `.webm`, etc.) and Omarchy's companion `backgrounds/loops/<stem>.<ext>` loops paired with static `.webp` wallpapers:
+  - Loads `QtMultimedia` lazily on the first video so startup stays instant.
+  - Extracts cached poster frames (`~/.cache/swatch/thumbs/`) and transcodes lightweight cached 960p H.264 preview proxies (`~/.cache/swatch/thumbs/proxies/`) in the background via `ffmpeg`, keeping 4K loops smooth and seamless even on systems without hardware video decode.
+- Follows the Omarchy theme, Hyprland corner rounding (`theme.radius`), and display language live (includes English, Danish, and Arabic RTL translations).
 
 ## Shortcuts
 
@@ -31,20 +33,25 @@ Scroll through all of your Omarchy themes and backdrops from the keyboard, then 
 
 ```bash
 bin/build
-bin/test
+bin/test -V
+/usr/lib/qt6/bin/qmllint --unqualified disable src/*.qml
 cmake --install build --prefix ~/.local
 ```
 
 ## Packaging (`omarchy-pkgs`)
 
-The Arch `PKGBUILD` lives in `omacom/omarchy-pkgs` under `pkgbuilds/swatch/`, not in this repo. Runtime dependencies to include in `depends`:
+The Arch `PKGBUILD` lives in `omacom/omarchy-pkgs` under `pkgbuilds/swatch/`, not in this repo. Runtime and build dependencies:
 
 ```bash
 depends=('ffmpeg' 'hicolor-icon-theme' 'qt6-base' 'qt6-declarative' 'qt6-multimedia' 'qt6-svg' 'qt6-wayland')
 makedepends=('cmake' 'gcc' 'make')
 ```
 
-- `ffmpeg` extracts cached poster frames for video backdrops.
+- `ffmpeg` extracts cached poster frames and generates cached 960p preview proxies for high-resolution looping video backdrops.
 - `qt6-multimedia` plays looping video backdrops lazily inside the preview window.
 - Once installed from a package, remove any local `~/.local` copy with `xargs rm < build/install_manifest.txt` so it doesn't shadow the packaged `.desktop` entry.
 
+## Project notes
+
+- [docs/publishing-and-next-steps.md](docs/publishing-and-next-steps.md) — Continuation checklist for verifying the post-reboot dual-GPU fix, creating a GitHub account, filing the upstream Omarchy bug report, and publishing Swatch to GitHub / `omacom/omarchy-pkgs`.
+- [docs/omarchy-dual-gpu-bug-report.md](docs/omarchy-dual-gpu-bug-report.md) — Ready-to-file upstream bug report for `omacom/omarchy` covering the hybrid Intel+NVIDIA `/dev/dri/renderD128` VA-API issue.
