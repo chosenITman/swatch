@@ -34,3 +34,17 @@ bin/build
 bin/test
 cmake --install build --prefix ~/.local
 ```
+
+## Packaging (`omarchy-pkgs`)
+
+The Arch `PKGBUILD` lives in `omacom/omarchy-pkgs` under `pkgbuilds/swatch/`, not in this repo. Runtime dependencies to include in `depends`:
+
+```bash
+depends=('ffmpeg' 'hicolor-icon-theme' 'qt6-base' 'qt6-declarative' 'qt6-multimedia' 'qt6-svg' 'qt6-wayland')
+makedepends=('cmake' 'gcc' 'make')
+```
+
+- `ffmpeg` extracts cached poster frames for video backdrops.
+- `qt6-multimedia` plays looping video backdrops lazily inside the preview window.
+- Once installed from a package, remove any local `~/.local` copy with `xargs rm < build/install_manifest.txt` so it doesn't shadow the packaged `.desktop` entry.
+
