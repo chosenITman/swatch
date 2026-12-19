@@ -31,7 +31,9 @@ class Backend : public QObject {
     Q_PROPERTY(int currentBackdropIndex READ currentBackdropIndex NOTIFY currentChanged)
     Q_PROPERTY(QString currentBackdropName READ currentBackdropName NOTIFY currentChanged)
     Q_PROPERTY(QUrl currentBackdropUrl READ currentBackdropUrl NOTIFY currentChanged)
+    Q_PROPERTY(QUrl currentBackdropVideoUrl READ currentBackdropVideoUrl NOTIFY currentChanged)
     Q_PROPERTY(bool currentBackdropIsVideo READ currentBackdropIsVideo NOTIFY currentChanged)
+    Q_PROPERTY(bool videoPlaybackEnabled READ videoPlaybackEnabled CONSTANT)
     Q_PROPERTY(QColor previewBackground READ previewBackground NOTIFY currentChanged)
     Q_PROPERTY(QColor previewForeground READ previewForeground NOTIFY currentChanged)
     Q_PROPERTY(QColor previewAccent READ previewAccent NOTIFY currentChanged)
@@ -85,7 +87,9 @@ public:
     int currentBackdropIndex() const;
     QString currentBackdropName() const;
     QUrl currentBackdropUrl() const;
+    QUrl currentBackdropVideoUrl() const;
     bool currentBackdropIsVideo() const;
+    bool videoPlaybackEnabled() const;
 
     QColor previewBackground() const;
     QColor previewForeground() const;

@@ -6,6 +6,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickStyle>
@@ -373,6 +374,39 @@ private slots:
         QCOMPARE(backend.themeCount(), 3);
     }
 
+    void videoBackdropExposesVideoUrlAndStillDoesNot() {
+        QTemporaryDir dir;
+        Backend::Config cfg = makeSampleFixture(dir);
+        const QString videoPath = cfg.userThemesDir + "/beta-night/backgrounds/02-motion.mp4";
+        write(videoPath, "not-a-real-mp4");
+        cfg.ffmpegCmd.clear();
+
+        Backend backend(cfg, std::make_unique<FakeApplier>());
+        // Starts on 01-forest.png (still image).
+        QVERIFY(!backend.currentBackdropIsVideo());
+        QVERIFY(backend.currentBackdropVideoUrl().isEmpty());
+
+        // Next slide in beta-night is 02-motion.mp4.
+        backend.nextSlide();
+        QCOMPARE(backend.currentThemeSlug(), QString("beta-night"));
+        QVERIFY(backend.currentBackdropIsVideo());
+        QCOMPARE(backend.currentBackdropVideoUrl(), QUrl::fromLocalFile(videoPath));
+    }
+
+    void backdropVideoComponentLoadsCleanly() {
+        QQmlEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        QQmlComponent component(&engine, QUrl("qrc:/BackdropVideo.qml"));
+        QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> obj(component.create());
+        QVERIFY2(obj != nullptr, qPrintable(component.errorString()));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     void omarchyApplierRunsThemeAndBackdropScripts() {
         QTemporaryDir dir;
         const QString stateDir = dir.filePath("state");
@@ -618,6 +652,11 @@ private slots:
         auto *title = item(window->contentItem(), "themeTitle");
         QVERIFY(title);
         QCOMPARE(title->property("text").toString(), QString("Beta Night"));
+
+        // QtMultimedia stays unloaded when no video is playing.
+        auto *videoLoader = item(window->contentItem(), "videoLoader");
+        QVERIFY(videoLoader);
+        QVERIFY(!videoLoader->property("active").toBool());
 
         // Right arrow advances to minimal-slate, then wraps to alpha.
         QTest::keyClick(window, Qt::Key_Right);

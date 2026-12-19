@@ -24,8 +24,15 @@ ApplicationWindow {
     readonly property color mutedColor: theme.colors.muted
         || (theme.light ? Qt.lighter(theme.foreground, 1.6) : Qt.darker(theme.foreground, 1.45))
     readonly property color borderColor: theme.colors.selection || mutedColor
+    // Keep QtMultimedia unloaded until the user actually visits a video
+    // backdrop, then keep it warm so switching between videos stays instant.
+    property bool everShownVideo: false
 
     onClosing: backend.cancelOnWindowClose()
+    Component.onCompleted: {
+        if (backend.videoPlaybackEnabled && backend.currentBackdropIsVideo)
+            win.everShownVideo = true
+    }
 
     Connections {
         target: backend
@@ -33,6 +40,8 @@ ApplicationWindow {
             win.close()
         }
         function onCurrentChanged() {
+            if (backend.videoPlaybackEnabled && backend.currentBackdropIsVideo)
+                win.everShownVideo = true
             if (backend.currentBackdropIndex >= 0 && filmstrip.count > backend.currentBackdropIndex)
                 filmstrip.positionViewAtIndex(backend.currentBackdropIndex, ListView.Contain)
         }
@@ -325,6 +334,28 @@ ApplicationWindow {
                     asynchronous: true
                     smooth: true
                     cache: true
+                }
+
+                Loader {
+                    id: videoLoader
+                    objectName: "videoLoader"
+                    anchors.fill: parent
+                    active: win.everShownVideo
+                    source: "qrc:/BackdropVideo.qml"
+                }
+
+                Binding {
+                    target: videoLoader.item
+                    property: "source"
+                    value: backend.currentBackdropVideoUrl
+                    when: videoLoader.status === Loader.Ready
+                }
+
+                Binding {
+                    target: videoLoader.item
+                    property: "playing"
+                    value: backend.videoPlaybackEnabled && backend.currentBackdropIsVideo && win.visible
+                    when: videoLoader.status === Loader.Ready
                 }
 
                 // Loading placeholder while ffmpeg extracts a frame for a video backdrop.

@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QMap>
 #include <QSet>
 #include <QStandardPaths>
@@ -432,12 +433,26 @@ QUrl Backend::currentBackdropUrl() const {
     return previewUrlForBackdrop(m_themes[tIdx].backdrops[bIdx]);
 }
 
+QUrl Backend::currentBackdropVideoUrl() const {
+    const int tIdx = currentThemeIndex();
+    const int bIdx = currentBackdropIndex();
+    if (tIdx < 0 || bIdx < 0)
+        return {};
+    const BackdropEntry &b = m_themes[tIdx].backdrops[bIdx];
+    return b.isVideo ? QUrl::fromLocalFile(b.path) : QUrl();
+}
+
 bool Backend::currentBackdropIsVideo() const {
     const int tIdx = currentThemeIndex();
     const int bIdx = currentBackdropIndex();
     if (tIdx < 0 || bIdx < 0)
         return false;
     return m_themes[tIdx].backdrops[bIdx].isVideo;
+}
+
+bool Backend::videoPlaybackEnabled() const {
+    return QGuiApplication::platformName() != QStringLiteral("offscreen")
+           && !qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT");
 }
 
 QColor Backend::previewBackground() const {

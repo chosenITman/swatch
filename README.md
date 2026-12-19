@@ -11,6 +11,7 @@ Scroll through all of your Omarchy themes and backdrops from the keyboard, then 
 - Pressing **←** or **→** moves smoothly through each backdrop of a theme and seamlessly into the previous or next theme.
 - Live desktop preview updates Omarchy as you browse (debounced so rapid arrow presses stay snappy), and **Esc** or **Q** restores your starting theme and backdrop if you cancel.
 - Press **Space** to switch between live desktop preview and in-app preview only.
+- Plays looping video backdrops (`.mp4`, `.webm`, etc.) right inside the preview window, loading `QtMultimedia` lazily on the first video so startup stays instant.
 - Follows the Omarchy theme, Hyprland corner rounding, and display language live.
 
 ## Shortcuts
