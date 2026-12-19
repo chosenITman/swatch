@@ -227,51 +227,49 @@ ApplicationWindow {
                         Item { Layout.fillWidth: true }
                     }
 
-                    RowLayout {
+                    Label {
+                        objectName: "backdropSubtitle"
+                        text: !backend.hasSlides
+                            ? qsTr("Add themes in ~/.config/omarchy/themes")
+                            : backend.backdropCount > 0
+                                ? qsTr("%1 · Backdrop %2 of %3")
+                                    .arg(backend.currentBackdropName)
+                                    .arg(win.formatCount(backend.currentBackdropIndex + 1))
+                                    .arg(win.formatCount(backend.backdropCount))
+                                : qsTr("Color palette only (no backdrops)")
+                        font.pixelSize: 13
+                        color: win.mutedColor
+                        horizontalAlignment: Text.AlignLeft
+                        elide: Text.ElideRight
                         Layout.fillWidth: true
-                        spacing: 8
+                    }
+                }
 
-                        Label {
-                            objectName: "backdropSubtitle"
-                            text: !backend.hasSlides
-                                ? qsTr("Add themes in ~/.config/omarchy/themes")
-                                : backend.backdropCount > 0
-                                    ? qsTr("%1 · Backdrop %2 of %3")
-                                        .arg(backend.currentBackdropName)
-                                        .arg(win.formatCount(backend.currentBackdropIndex + 1))
-                                        .arg(win.formatCount(backend.backdropCount))
-                                    : qsTr("Color palette only (no backdrops)")
-                            font.pixelSize: 13
-                            color: win.mutedColor
-                            horizontalAlignment: Text.AlignLeft
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                        }
+                // Active video status pill (uniform header box size).
+                Rectangle {
+                    id: videoBadge
+                    objectName: "videoBadge"
+                    visible: backend.hasSlides && backend.currentBackdropIsVideo
+                    radius: theme.radius
+                    color: backend.navigationLocked
+                        ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
+                        : win.surfaceColor
+                    border.color: backend.navigationLocked ? theme.accent : win.borderColor
+                    border.width: 1
+                    implicitWidth: Math.max(118, videoBadgeLabel.implicitWidth + 20)
+                    implicitHeight: 36
 
-                        Rectangle {
-                            visible: backend.hasSlides && backend.currentBackdropIsVideo
-                            radius: Math.min(4, theme.radius)
-                            color: backend.navigationLocked
-                                ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
-                                : win.surfaceColor
-                            border.color: backend.navigationLocked ? theme.accent : win.borderColor
-                            border.width: 1
-                            implicitWidth: videoBadgeLabel.implicitWidth + 12
-                            implicitHeight: videoBadgeLabel.implicitHeight + 6
-
-                            Label {
-                                id: videoBadgeLabel
-                                objectName: "videoBadgeLabel"
-                                anchors.centerIn: parent
-                                text: !backend.navigationLocked
-                                    ? qsTr("Video")
-                                    : (win.videoItem && win.videoItem.ready && win.videoItem.duration > 0
-                                        ? qsTr("Video · %1s").arg(win.formatCount(win.videoItem.remainingSeconds))
-                                        : qsTr("Preparing video…"))
-                                font.pixelSize: 11
-                                color: backend.navigationLocked ? theme.foreground : win.mutedColor
-                            }
-                        }
+                    Label {
+                        id: videoBadgeLabel
+                        objectName: "videoBadgeLabel"
+                        anchors.centerIn: parent
+                        text: !backend.navigationLocked
+                            ? qsTr("Video")
+                            : (win.videoItem && win.videoItem.ready && win.videoItem.duration > 0
+                                ? qsTr("Video · %1s").arg(win.formatCount(win.videoItem.remainingSeconds))
+                                : qsTr("Preparing video…"))
+                        font.pixelSize: 13
+                        color: backend.navigationLocked ? theme.foreground : win.mutedColor
                     }
                 }
 
@@ -283,7 +281,7 @@ ApplicationWindow {
                     color: revealMouse.containsMouse ? win.surfaceColor : "transparent"
                     border.color: win.borderColor
                     border.width: 1
-                    implicitWidth: revealLabel.implicitWidth + 20
+                    implicitWidth: Math.max(118, revealLabel.implicitWidth + 20)
                     implicitHeight: 36
 
                     Label {
@@ -314,7 +312,7 @@ ApplicationWindow {
                         : win.surfaceColor
                     border.color: backend.livePreview ? theme.accent : win.borderColor
                     border.width: 1
-                    implicitWidth: liveRow.implicitWidth + 22
+                    implicitWidth: Math.max(118, liveRow.implicitWidth + 20)
                     implicitHeight: 36
 
                     RowLayout {
@@ -352,12 +350,19 @@ ApplicationWindow {
                     enabled: backend.hasSlides
                     Material.roundedScale: theme.radius
                     focusPolicy: Qt.NoFocus
+                    topInset: 0
+                    bottomInset: 0
+                    leftInset: 0
+                    rightInset: 0
+                    implicitWidth: 118
+                    implicitHeight: 36
                     onClicked: backend.keepAndExit()
                     // A highlighted button colors its caption by Material's own
                     // rule, not Material.foreground, so it can't read on every accent.
                     contentItem: Label {
                         text: keepButton.text
-                        font: keepButton.font
+                        font.pixelSize: 13
+                        font.bold: true
                         color: theme.accentForeground
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
@@ -371,7 +376,12 @@ ApplicationWindow {
                     flat: true
                     Material.roundedScale: theme.radius
                     focusPolicy: Qt.NoFocus
+                    topInset: 0
+                    bottomInset: 0
+                    leftInset: 0
+                    rightInset: 0
                     implicitWidth: 36
+                    implicitHeight: 36
                     onClicked: help.opened ? help.close() : help.open()
                 }
             }
@@ -808,7 +818,7 @@ ApplicationWindow {
                 }
             }
 
-            // Palette strip for the browsed theme + quick prev/next theme jumps.
+            // Palette strip for the browsed theme + clickable prev/next theme buttons.
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 12
@@ -843,20 +853,27 @@ ApplicationWindow {
                     visible: backend.themeCount > 1
                     opacity: backend.navigationLocked ? 0.35 : 1.0
                     Behavior on opacity { NumberAnimation { duration: 150 } }
-                    spacing: 10
+                    spacing: 8
 
                     Rectangle {
                         radius: Math.min(4, theme.radius)
-                        color: prevThemeArea.containsMouse && !backend.navigationLocked ? win.surfaceColor : "transparent"
-                        implicitWidth: prevThemeLabel.implicitWidth + 14
-                        implicitHeight: prevThemeLabel.implicitHeight + 8
+                        color: prevThemeArea.containsMouse && !backend.navigationLocked
+                            ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
+                            : win.surfaceColor
+                        border.color: prevThemeArea.containsMouse && !backend.navigationLocked
+                            ? theme.accent
+                            : win.borderColor
+                        border.width: 1
+                        implicitWidth: prevThemeLabel.implicitWidth + 18
+                        implicitHeight: prevThemeLabel.implicitHeight + 10
 
                         Label {
                             id: prevThemeLabel
                             anchors.centerIn: parent
                             text: "↓ " + backend.previousThemeName
-                            font.pixelSize: 12
-                            color: win.mutedColor
+                            font.pixelSize: 17
+                            font.weight: Font.Medium
+                            color: theme.foreground
                         }
                         MouseArea {
                             id: prevThemeArea
@@ -868,23 +885,25 @@ ApplicationWindow {
                         }
                     }
 
-                    Label {
-                        text: "·"
-                        color: win.mutedColor
-                    }
-
                     Rectangle {
                         radius: Math.min(4, theme.radius)
-                        color: nextThemeArea.containsMouse && !backend.navigationLocked ? win.surfaceColor : "transparent"
-                        implicitWidth: nextThemeLabel.implicitWidth + 14
-                        implicitHeight: nextThemeLabel.implicitHeight + 8
+                        color: nextThemeArea.containsMouse && !backend.navigationLocked
+                            ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
+                            : win.surfaceColor
+                        border.color: nextThemeArea.containsMouse && !backend.navigationLocked
+                            ? theme.accent
+                            : win.borderColor
+                        border.width: 1
+                        implicitWidth: nextThemeLabel.implicitWidth + 18
+                        implicitHeight: nextThemeLabel.implicitHeight + 10
 
                         Label {
                             id: nextThemeLabel
                             anchors.centerIn: parent
                             text: backend.nextThemeName + " ↑"
-                            font.pixelSize: 12
-                            color: win.mutedColor
+                            font.pixelSize: 17
+                            font.weight: Font.Medium
+                            color: theme.foreground
                         }
                         MouseArea {
                             id: nextThemeArea
@@ -978,7 +997,7 @@ ApplicationWindow {
             Label {
                 Layout.fillWidth: true
                 text: qsTr("← / → Browse backdrops  ·  ↑ Next / ↓ Previous theme  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts")
-                font.pixelSize: 12
+                font.pixelSize: 16
                 color: win.mutedColor
                 horizontalAlignment: Text.AlignLeft
                 elide: Text.ElideRight
