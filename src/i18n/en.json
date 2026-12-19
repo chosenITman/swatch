@@ -15,13 +15,13 @@
   "Keep theme and exit": "Keep theme and exit",
   "Live": "Live",
   "Loading video preview…": "Loading video preview…",
+  "Next or previous theme": "Next or previous theme",
   "No Omarchy themes found": "No Omarchy themes found",
   "No backdrops in this theme": "No backdrops in this theme",
   "No themes": "No themes",
   "Preparing video…": "Preparing video…",
   "Preview only": "Preview only",
   "Previous or next backdrop and theme": "Previous or next backdrop and theme",
-  "Previous or next theme": "Previous or next theme",
   "Reload themes": "Reload themes",
   "Shortcuts": "Shortcuts",
   "Show or hide the shortcuts": "Show or hide the shortcuts",
@@ -32,5 +32,5 @@
   "Video · %1s": "Video · %1s",
   "Wipe": "Wipe",
   "Zoom": "Zoom",
-  "← / → Browse backdrops and themes  ·  ↑ / ↓ Jump themes  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts": "← / → Browse backdrops and themes  ·  ↑ / ↓ Jump themes  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts"
+  "← / → Browse backdrops  ·  ↑ Next / ↓ Previous theme  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts": "← / → Browse backdrops  ·  ↑ Next / ↓ Previous theme  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts"
 }

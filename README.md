@@ -24,7 +24,7 @@ Scroll through all of your Omarchy themes and backdrops from the keyboard, then 
 | Key | Action |
 | --- | --- |
 | `←` / `→` | Previous or next backdrop and theme |
-| `↑` / `↓` (or `PgUp` / `PgDn`) | Previous or next theme |
+| `↑` / `↓` (or `PgUp` / `PgDn`) | Next or previous theme |
 | `Enter` | Keep the current theme and backdrop, then exit |
 | `Space` | Toggle live desktop preview on or off |
 | `T` | Cycle backdrop reveal effect (Wipe, Fade, Slide, Zoom, Instant) |

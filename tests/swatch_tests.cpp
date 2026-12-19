@@ -909,6 +909,12 @@ private slots:
         QTest::keyClick(window, Qt::Key_Left);
         QCOMPARE(title->property("text").toString(), QString("Minimal Slate"));
 
+        // Up arrow jumps to next theme (alpha); Down arrow jumps back to previous theme (minimal-slate).
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(title->property("text").toString(), QString("Alpha"));
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(title->property("text").toString(), QString("Minimal Slate"));
+
         // T cycles through all backdrop reveal effects (Wipe -> Fade -> Slide -> Zoom -> Instant -> Wipe).
         auto *revealLabel = item(window->contentItem(), "revealLabel");
         QVERIFY(revealLabel);

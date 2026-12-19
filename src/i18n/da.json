@@ -15,13 +15,13 @@
   "Keep theme and exit": "Behold temaet og afslut",
   "Live": "Live",
   "Loading video preview…": "Indlæser videoforhåndsvisning…",
+  "Next or previous theme": "Næste eller forrige tema",
   "No Omarchy themes found": "Ingen Omarchy-temaer fundet",
   "No backdrops in this theme": "Ingen baggrunde i dette tema",
   "No themes": "Ingen temaer",
   "Preparing video…": "Forbereder video…",
   "Preview only": "Kun forhåndsvisning",
   "Previous or next backdrop and theme": "Forrige eller næste baggrund og tema",
-  "Previous or next theme": "Forrige eller næste tema",
   "Reload themes": "Genindlæs temaer",
   "Shortcuts": "Genveje",
   "Show or hide the shortcuts": "Vis eller skjul genveje",
@@ -32,5 +32,5 @@
   "Video · %1s": "Video · %1s",
   "Wipe": "Stryg",
   "Zoom": "Zoom",
-  "← / → Browse backdrops and themes  ·  ↑ / ↓ Jump themes  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts": "← / → Gennemse baggrunde og temaer  ·  ↑ / ↓ Skift tema  ·  Enter Behold og afslut  ·  Esc Annuller  ·  ? Genveje"
+  "← / → Browse backdrops  ·  ↑ Next / ↓ Previous theme  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts": "← / → Gennemse baggrunde  ·  ↑ Næste / ↓ Forrige tema  ·  Enter Behold og afslut  ·  Esc Annuller  ·  ? Genveje"
 }

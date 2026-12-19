@@ -112,10 +112,10 @@ ApplicationWindow {
 
     Shortcut { sequence: "Right"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.nextSlide() }
     Shortcut { sequence: "Left"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.previousSlide() }
-    Shortcut { sequence: "Down"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.nextTheme() }
-    Shortcut { sequence: "Up"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.previousTheme() }
-    Shortcut { sequence: "PgDown"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.nextTheme() }
-    Shortcut { sequence: "PgUp"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.previousTheme() }
+    Shortcut { sequence: "Up"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.nextTheme() }
+    Shortcut { sequence: "Down"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.previousTheme() }
+    Shortcut { sequence: "PgUp"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.nextTheme() }
+    Shortcut { sequence: "PgDown"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.previousTheme() }
     Shortcut { sequence: "Return"; enabled: !help.opened && backend.hasSlides; onActivated: backend.keepAndExit() }
     Shortcut { sequence: "Enter"; enabled: !help.opened && backend.hasSlides; onActivated: backend.keepAndExit() }
     Shortcut { sequence: "Space"; enabled: !help.opened; onActivated: backend.toggleLivePreview() }
@@ -854,7 +854,7 @@ ApplicationWindow {
                         Label {
                             id: prevThemeLabel
                             anchors.centerIn: parent
-                            text: (win.rightToLeft ? "→ " : "← ") + backend.previousThemeName
+                            text: "↓ " + backend.previousThemeName
                             font.pixelSize: 12
                             color: win.mutedColor
                         }
@@ -882,7 +882,7 @@ ApplicationWindow {
                         Label {
                             id: nextThemeLabel
                             anchors.centerIn: parent
-                            text: backend.nextThemeName + (win.rightToLeft ? " ←" : " →")
+                            text: backend.nextThemeName + " ↑"
                             font.pixelSize: 12
                             color: win.mutedColor
                         }
@@ -977,7 +977,7 @@ ApplicationWindow {
             // Quiet keyboard legend along the bottom.
             Label {
                 Layout.fillWidth: true
-                text: qsTr("← / → Browse backdrops and themes  ·  ↑ / ↓ Jump themes  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts")
+                text: qsTr("← / → Browse backdrops  ·  ↑ Next / ↓ Previous theme  ·  Enter Keep and exit  ·  Esc Cancel  ·  ? Shortcuts")
                 font.pixelSize: 12
                 color: win.mutedColor
                 horizontalAlignment: Text.AlignLeft
@@ -1016,7 +1016,7 @@ ApplicationWindow {
             Repeater {
                 model: [
                     { keys: "← / →", action: qsTr("Previous or next backdrop and theme") },
-                    { keys: "↑ / ↓", action: qsTr("Previous or next theme") },
+                    { keys: "↑ / ↓", action: qsTr("Next or previous theme") },
                     { keys: "Enter", action: qsTr("Keep theme and exit") },
                     { keys: "Space", action: qsTr("Toggle live desktop preview") },
                     { keys: "T", action: qsTr("Cycle backdrop reveal effect") },
