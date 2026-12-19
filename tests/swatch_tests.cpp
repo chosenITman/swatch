@@ -393,7 +393,38 @@ private slots:
         QCOMPARE(backend.currentBackdropVideoUrl(), QUrl::fromLocalFile(videoPath));
     }
 
-    void backdropVideoComponentLoadsCleanly() {
+    void companionLoopVideoResolvesForStillBackdrop() {
+        QTemporaryDir dir;
+        Backend::Config cfg = makeSampleFixture(dir);
+        const QString loopPath = cfg.stockThemesDir + "/beta-night/backgrounds/loops/01-forest.mp4";
+        write(loopPath, "fake-loop");
+        cfg.ffmpegCmd.clear();
+
+        auto applierOwned = std::make_unique<FakeApplier>();
+        FakeApplier *applier = applierOwned.get();
+        Backend backend(cfg, std::move(applierOwned));
+
+        // Starts on beta-night's 01-forest.png, which has a companion loop video.
+        QVERIFY(backend.currentBackdropIsVideo());
+        QCOMPARE(backend.currentBackdropVideoUrl(), QUrl::fromLocalFile(loopPath));
+        QCOMPARE(backend.currentBackdropUrl(),
+                 QUrl::fromLocalFile(cfg.stockThemesDir + "/beta-night/backgrounds/01-forest.png"));
+
+        // Keeping still hands Omarchy the still wallpaper path, not the loop file.
+        backend.keepAndExit();
+        QCOMPARE(applier->calls.size(), 1);
+        QVERIFY(applier->calls.last().backgroundPath.endsWith("/backgrounds/01-forest.png"));
+    }
+
+    void backdropVideoComponentPlaysRealClip() {
+        QTemporaryDir dir;
+        const QString clip = dir.filePath("clip.mp4");
+        QProcess ffmpeg;
+        ffmpeg.start("ffmpeg", {"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=160x90:d=1",
+                                "-c:v", "libx264", "-pix_fmt", "yuv420p", clip});
+        QVERIFY2(ffmpeg.waitForFinished(10000) && ffmpeg.exitCode() == 0,
+                 qPrintable(QString::fromUtf8(ffmpeg.readAllStandardError())));
+
         QQmlEngine engine;
         QStringList warnings;
         connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
@@ -404,6 +435,14 @@ private slots:
         QVERIFY2(!component.isError(), qPrintable(component.errorString()));
         std::unique_ptr<QObject> obj(component.create());
         QVERIFY2(obj != nullptr, qPrintable(component.errorString()));
+
+        obj->setProperty("source", QUrl::fromLocalFile(clip));
+        obj->setProperty("playing", true);
+        QTRY_VERIFY_WITH_TIMEOUT(obj->property("ready").toBool(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(obj->property("position").toInt() > 0, 5000);
+
+        obj->setProperty("playing", false);
+        QTRY_VERIFY(!obj->property("ready").toBool());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 

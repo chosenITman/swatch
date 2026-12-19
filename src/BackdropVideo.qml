@@ -8,19 +8,26 @@ Item {
     property url source
     property bool playing: false
 
+    readonly property int playbackState: player.playbackState
+    readonly property int position: player.position
     readonly property bool ready: player.hasVideo
         && player.playbackState === MediaPlayer.PlayingState
-        && player.mediaStatus !== MediaPlayer.LoadingMedia
-        && player.mediaStatus !== MediaPlayer.NoMedia
+        && (player.mediaStatus === MediaPlayer.LoadedMedia
+            || player.mediaStatus === MediaPlayer.BufferedMedia
+            || player.mediaStatus === MediaPlayer.BufferingMedia)
 
     function syncPlayback() {
         if (root.playing && root.source.toString() !== "") {
-            if (player.source !== root.source)
+            if (player.source !== root.source) {
+                player.stop()
                 player.source = root.source
-            player.play()
+            }
+            if (player.playbackState !== MediaPlayer.PlayingState)
+                player.play()
         } else {
             player.stop()
-            player.source = ""
+            if (player.source.toString() !== "")
+                player.source = ""
         }
     }
 
@@ -32,12 +39,19 @@ Item {
         id: player
         loops: MediaPlayer.Infinite
         videoOutput: output
+        onMediaStatusChanged: {
+            if (root.playing && player.source.toString() !== ""
+                && mediaStatus === MediaPlayer.LoadedMedia
+                && playbackState !== MediaPlayer.PlayingState) {
+                player.play()
+            }
+        }
     }
 
     VideoOutput {
         id: output
         anchors.fill: parent
         fillMode: VideoOutput.PreserveAspectCrop
-        visible: root.ready
+        opacity: root.ready ? 1 : 0
     }
 }

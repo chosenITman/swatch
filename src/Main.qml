@@ -25,14 +25,27 @@ ApplicationWindow {
         || (theme.light ? Qt.lighter(theme.foreground, 1.6) : Qt.darker(theme.foreground, 1.45))
     readonly property color borderColor: theme.colors.selection || mutedColor
     // Keep QtMultimedia unloaded until the user actually visits a video
-    // backdrop, then keep it warm so switching between videos stays instant.
+    // backdrop (deferred past first frame so the window always opens instantly),
+    // then keep it warm so switching between videos stays smooth.
     property bool everShownVideo: false
 
-    onClosing: backend.cancelOnWindowClose()
-    Component.onCompleted: {
-        if (backend.videoPlaybackEnabled && backend.currentBackdropIsVideo)
-            win.everShownVideo = true
+    Timer {
+        id: videoLoadTimer
+        interval: 60
+        repeat: false
+        onTriggered: {
+            if (backend.videoPlaybackEnabled && backend.currentBackdropIsVideo)
+                win.everShownVideo = true
+        }
     }
+
+    function maybeActivateVideo() {
+        if (!win.everShownVideo && backend.videoPlaybackEnabled && backend.currentBackdropIsVideo)
+            videoLoadTimer.start()
+    }
+
+    onClosing: backend.cancelOnWindowClose()
+    Component.onCompleted: maybeActivateVideo()
 
     Connections {
         target: backend
@@ -40,8 +53,7 @@ ApplicationWindow {
             win.close()
         }
         function onCurrentChanged() {
-            if (backend.videoPlaybackEnabled && backend.currentBackdropIsVideo)
-                win.everShownVideo = true
+            win.maybeActivateVideo()
             if (backend.currentBackdropIndex >= 0 && filmstrip.count > backend.currentBackdropIndex)
                 filmstrip.positionViewAtIndex(backend.currentBackdropIndex, ListView.Contain)
         }

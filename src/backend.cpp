@@ -32,6 +32,26 @@ QStringList videoExtensions() {
     return {"mp4", "m4v", "mov", "webm", "mkv", "avi"};
 }
 
+// Stock and custom themes can ship a looping video for a still wallpaper under
+// backgrounds/loops/<stem>.<video-ext>, matching Omarchy's wallpaper engine.
+QString findCompanionLoopVideo(const QString &backdropPath, const QString &overlayLoopsDir) {
+    const QFileInfo info(backdropPath);
+    const QString stem = info.completeBaseName();
+    if (stem.isEmpty())
+        return {};
+    const QStringList dirs = overlayLoopsDir.isEmpty()
+                                 ? QStringList{info.absolutePath() + "/loops"}
+                                 : QStringList{overlayLoopsDir, info.absolutePath() + "/loops"};
+    for (const QString &dirPath : dirs) {
+        for (const QString &ext : videoExtensions()) {
+            const QString candidate = dirPath + "/" + stem + "." + ext;
+            if (QFileInfo::exists(candidate))
+                return candidate;
+        }
+    }
+    return {};
+}
+
 QString readTrimmedFile(const QString &path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
@@ -315,7 +335,9 @@ void Backend::discoverThemes() {
         // Merge theme backgrounds with user overlay winning on matching
         // filenames, plus extra user backgrounds from ~/.config/omarchy/backgrounds/<slug>.
         QMap<QString, BackdropEntry> themeBackdrops;
-        auto collectBgDir = [&](const QString &bgDirPath, bool fromUserBgDir, QMap<QString, BackdropEntry> &target) {
+        const QString userThemeLoopsDir = userDir + "/backgrounds/loops";
+        auto collectBgDir = [&](const QString &bgDirPath, bool fromUserBgDir, const QString &overlayLoopsDir,
+                                QMap<QString, BackdropEntry> &target) {
             const QDir bgDir(bgDirPath);
             if (!bgDir.exists())
                 return;
@@ -326,16 +348,25 @@ void Backend::discoverThemes() {
                 BackdropEntry b;
                 b.path = info.absoluteFilePath();
                 b.displayName = formatBackdropName(info.fileName());
-                b.isVideo = isVideoFile(info.fileName());
                 b.fromUserBgDir = fromUserBgDir;
+                if (isVideoFile(info.fileName())) {
+                    b.isVideo = true;
+                    b.videoPath = b.path;
+                } else {
+                    const QString loop = findCompanionLoopVideo(b.path, overlayLoopsDir);
+                    if (!loop.isEmpty()) {
+                        b.isVideo = true;
+                        b.videoPath = loop;
+                    }
+                }
                 target.insert(info.fileName(), b);
             }
         };
 
         QMap<QString, BackdropEntry> extraBackdrops;
-        collectBgDir(m_config.userBackgroundsDir + "/" + slug, true, extraBackdrops);
-        collectBgDir(stockDir + "/backgrounds", false, themeBackdrops);
-        collectBgDir(userDir + "/backgrounds", false, themeBackdrops);
+        collectBgDir(m_config.userBackgroundsDir + "/" + slug, true, QString(), extraBackdrops);
+        collectBgDir(stockDir + "/backgrounds", false, userThemeLoopsDir, themeBackdrops);
+        collectBgDir(userDir + "/backgrounds", false, QString(), themeBackdrops);
 
         QSet<QString> seenCanonical;
         auto appendSorted = [&](const QMap<QString, BackdropEntry> &map) {
@@ -439,7 +470,7 @@ QUrl Backend::currentBackdropVideoUrl() const {
     if (tIdx < 0 || bIdx < 0)
         return {};
     const BackdropEntry &b = m_themes[tIdx].backdrops[bIdx];
-    return b.isVideo ? QUrl::fromLocalFile(b.path) : QUrl();
+    return !b.videoPath.isEmpty() ? QUrl::fromLocalFile(b.videoPath) : QUrl();
 }
 
 bool Backend::currentBackdropIsVideo() const {
@@ -674,7 +705,9 @@ QString Backend::videoThumbnailPath(const QString &videoPath) const {
 }
 
 QUrl Backend::previewUrlForBackdrop(const BackdropEntry &backdrop) const {
-    if (!backdrop.isVideo)
+    // Companion loop videos already have a still image at backdrop.path; only
+    // standalone video files need an extracted ffmpeg poster frame.
+    if (!backdrop.isVideo || backdrop.videoPath != backdrop.path)
         return QUrl::fromLocalFile(backdrop.path);
     const QString cached = videoThumbnailPath(backdrop.path);
     if (QFileInfo::exists(cached))
@@ -688,10 +721,11 @@ void Backend::ensureVideoThumbnailsForCurrentTheme() {
         return;
     const ThemeEntry &theme = m_themes[tIdx];
     const int curB = currentBackdropIndex();
-    if (curB >= 0 && theme.backdrops[curB].isVideo)
+    auto needsPoster = [](const BackdropEntry &b) { return b.isVideo && b.videoPath == b.path; };
+    if (curB >= 0 && needsPoster(theme.backdrops[curB]))
         queueVideoThumbnail(theme.backdrops[curB].path, true);
     for (int i = 0; i < theme.backdrops.size(); ++i) {
-        if (i != curB && theme.backdrops[i].isVideo)
+        if (i != curB && needsPoster(theme.backdrops[i]))
             queueVideoThumbnail(theme.backdrops[i].path, false);
     }
 }

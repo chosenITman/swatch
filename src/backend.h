@@ -132,6 +132,7 @@ signals:
 private:
     struct BackdropEntry {
         QString path;
+        QString videoPath;
         QString displayName;
         bool isVideo = false;
         bool fromUserBgDir = false;
