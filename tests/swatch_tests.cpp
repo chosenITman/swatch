@@ -446,6 +446,43 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
+    void videoProxyTranscodesAndPlaysSmoothly() {
+        QTemporaryDir dir;
+        Backend::Config cfg = makeSampleFixture(dir);
+        cfg.ffmpegCmd = QStandardPaths::findExecutable("ffmpeg");
+        cfg.forceVideoPlayback = true;
+        QVERIFY(!cfg.ffmpegCmd.isEmpty());
+
+        const QString loopPath = cfg.stockThemesDir + "/beta-night/backgrounds/loops/01-forest.mp4";
+        QDir().mkpath(QFileInfo(loopPath).absolutePath());
+        QProcess ffmpeg;
+        ffmpeg.start(cfg.ffmpegCmd, {"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=green:s=1920x1080:d=0.4",
+                                     "-c:v", "libx264", "-pix_fmt", "yuv420p", loopPath});
+        QVERIFY2(ffmpeg.waitForFinished(10000) && ffmpeg.exitCode() == 0,
+                 qPrintable(QString::fromUtf8(ffmpeg.readAllStandardError())));
+
+        Backend backend(cfg, std::make_unique<FakeApplier>());
+        QVERIFY(backend.currentBackdropIsVideo());
+        // Proxy transcodes asynchronously and emits currentChanged once ready.
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.currentBackdropVideoUrl().isEmpty(), 10000);
+        const QString proxyFile = backend.currentBackdropVideoUrl().toLocalFile();
+        QVERIFY(proxyFile.startsWith(cfg.thumbnailCacheDir + "/proxies/"));
+        QVERIFY(QFileInfo(proxyFile).size() > 0);
+
+        // Verify the cached proxy plays and keeps looping past its 0.4s duration.
+        QQmlEngine engine;
+        QQmlComponent component(&engine, QUrl("qrc:/BackdropVideo.qml"));
+        QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> obj(component.create());
+        QVERIFY(obj);
+        obj->setProperty("source", backend.currentBackdropVideoUrl());
+        obj->setProperty("playing", true);
+        QTRY_VERIFY_WITH_TIMEOUT(obj->property("ready").toBool(), 5000);
+        QTest::qWait(650);
+        QVERIFY(obj->property("ready").toBool());
+        obj->setProperty("playing", false);
+    }
+
     void omarchyApplierRunsThemeAndBackdropScripts() {
         QTemporaryDir dir;
         const QString stateDir = dir.filePath("state");

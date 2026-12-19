@@ -60,6 +60,7 @@ public:
         int liveDebounceMs = 250;
         int backdropDebounceMs = 60;
         bool livePreviewDefault = true;
+        bool forceVideoPlayback = false;
     };
 
     static Config defaultConfig();
@@ -174,10 +175,13 @@ private:
 
     QUrl previewUrlForBackdrop(const BackdropEntry &backdrop) const;
     QString videoThumbnailPath(const QString &videoPath) const;
+    QString videoProxyPath(const QString &videoPath) const;
     void ensureVideoThumbnailsForCurrentTheme();
+    void ensureVideoProxyForCurrentSlide();
     void queueVideoThumbnail(const QString &videoPath, bool front);
     void startNextThumbJob();
     void finishThumbJob(int exitCode, QProcess::ExitStatus exitStatus);
+    void finishProxyJob(int exitCode, QProcess::ExitStatus exitStatus);
 
     Config m_config;
     std::unique_ptr<ThemeApplier> m_applier;
@@ -206,4 +210,11 @@ private:
     QSet<QString> m_thumbFailed;
     ThumbJob m_activeThumbJob;
     bool m_thumbRunning = false;
+
+    QProcess m_proxyProcess;
+    QSet<QString> m_proxyFailed;
+    QString m_activeProxyVideo;
+    QString m_activeProxyTarget;
+    bool m_proxyRunning = false;
+    bool m_proxyCancelling = false;
 };

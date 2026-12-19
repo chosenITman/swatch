@@ -12,9 +12,8 @@ Item {
     readonly property int position: player.position
     readonly property bool ready: player.hasVideo
         && player.playbackState === MediaPlayer.PlayingState
-        && (player.mediaStatus === MediaPlayer.LoadedMedia
-            || player.mediaStatus === MediaPlayer.BufferedMedia
-            || player.mediaStatus === MediaPlayer.BufferingMedia)
+        && player.mediaStatus !== MediaPlayer.NoMedia
+        && player.mediaStatus !== MediaPlayer.InvalidMedia
 
     function syncPlayback() {
         if (root.playing && root.source.toString() !== "") {
@@ -40,9 +39,12 @@ Item {
         loops: MediaPlayer.Infinite
         videoOutput: output
         onMediaStatusChanged: {
-            if (root.playing && player.source.toString() !== ""
-                && mediaStatus === MediaPlayer.LoadedMedia
-                && playbackState !== MediaPlayer.PlayingState) {
+            if (!root.playing || player.source.toString() === "")
+                return
+            if (mediaStatus === MediaPlayer.LoadedMedia && playbackState !== MediaPlayer.PlayingState) {
+                player.play()
+            } else if (mediaStatus === MediaPlayer.EndOfMedia) {
+                player.position = 0
                 player.play()
             }
         }
@@ -53,5 +55,6 @@ Item {
         anchors.fill: parent
         fillMode: VideoOutput.PreserveAspectCrop
         opacity: root.ready ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 150 } }
     }
 }

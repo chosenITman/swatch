@@ -155,6 +155,17 @@ Backend::Backend(const Config &config, std::unique_ptr<ThemeApplier> applier, QO
         }
     });
 
+    connect(&m_proxyProcess, &QProcess::finished, this, &Backend::finishProxyJob);
+    connect(&m_proxyProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart && m_proxyRunning) {
+            m_proxyFailed.insert(m_activeProxyVideo);
+            m_proxyRunning = false;
+            m_activeProxyVideo.clear();
+            m_activeProxyTarget.clear();
+            emit currentChanged();
+        }
+    });
+
     reload();
 }
 
@@ -164,6 +175,11 @@ Backend::~Backend() {
     if (m_thumbProcess.state() != QProcess::NotRunning) {
         m_thumbProcess.kill();
         m_thumbProcess.waitForFinished(1000);
+    }
+    m_proxyProcess.disconnect();
+    if (m_proxyProcess.state() != QProcess::NotRunning) {
+        m_proxyProcess.kill();
+        m_proxyProcess.waitForFinished(1000);
     }
 }
 
@@ -254,6 +270,7 @@ void Backend::reload() {
     emit filmstripChanged();
     emit appliedStateChanged();
     ensureVideoThumbnailsForCurrentTheme();
+    ensureVideoProxyForCurrentSlide();
 }
 
 bool Backend::isHardwareThemeAvailable(const QString &slug) const {
@@ -470,7 +487,17 @@ QUrl Backend::currentBackdropVideoUrl() const {
     if (tIdx < 0 || bIdx < 0)
         return {};
     const BackdropEntry &b = m_themes[tIdx].backdrops[bIdx];
-    return !b.videoPath.isEmpty() ? QUrl::fromLocalFile(b.videoPath) : QUrl();
+    if (b.videoPath.isEmpty())
+        return {};
+    // Serve a cached 960px H.264 preview proxy when ffmpeg is available so 4K
+    // wallpaper loops play smoothly even on software decode alongside the
+    // desktop wallpaper engine.
+    if (m_config.ffmpegCmd.isEmpty() || m_proxyFailed.contains(b.videoPath))
+        return QUrl::fromLocalFile(b.videoPath);
+    const QString proxy = videoProxyPath(b.videoPath);
+    if (QFileInfo::exists(proxy))
+        return QUrl::fromLocalFile(proxy);
+    return {};
 }
 
 bool Backend::currentBackdropIsVideo() const {
@@ -482,6 +509,8 @@ bool Backend::currentBackdropIsVideo() const {
 }
 
 bool Backend::videoPlaybackEnabled() const {
+    if (m_config.forceVideoPlayback)
+        return true;
     return QGuiApplication::platformName() != QStringLiteral("offscreen")
            && !qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT");
 }
@@ -638,6 +667,7 @@ void Backend::setCurrentSlideInternal(int index, bool scheduleApply) {
     emit filmstripChanged();
     if (oldTheme != currentThemeIndex())
         ensureVideoThumbnailsForCurrentTheme();
+    ensureVideoProxyForCurrentSlide();
     if (scheduleApply && m_livePreview)
         scheduleLiveApply();
 }
@@ -702,6 +732,85 @@ QString Backend::videoThumbnailPath(const QString &videoPath) const {
                             .arg(info.lastModified().toMSecsSinceEpoch());
     const QByteArray digest = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha1).toHex();
     return m_config.thumbnailCacheDir + "/" + QString::fromLatin1(digest) + ".jpg";
+}
+
+QString Backend::videoProxyPath(const QString &videoPath) const {
+    const QFileInfo info(videoPath);
+    const QString key = QString("v1-960p|%1|%2|%3")
+                            .arg(info.canonicalFilePath().isEmpty() ? videoPath : info.canonicalFilePath())
+                            .arg(info.size())
+                            .arg(info.lastModified().toMSecsSinceEpoch());
+    const QByteArray digest = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha1).toHex();
+    return m_config.thumbnailCacheDir + "/proxies/" + QString::fromLatin1(digest) + ".mp4";
+}
+
+void Backend::ensureVideoProxyForCurrentSlide() {
+    if (m_config.ffmpegCmd.isEmpty() || !videoPlaybackEnabled())
+        return;
+    const int tIdx = currentThemeIndex();
+    const int bIdx = currentBackdropIndex();
+    const QString wanted = (tIdx >= 0 && bIdx >= 0) ? m_themes[tIdx].backdrops[bIdx].videoPath : QString();
+
+    if (wanted.isEmpty() || m_proxyFailed.contains(wanted))
+        return;
+
+    const QString target = videoProxyPath(wanted);
+    if (QFileInfo::exists(target))
+        return;
+
+    if (m_proxyRunning && m_activeProxyVideo == wanted)
+        return;
+
+    // Abandon any stale proxy encode asynchronously so the currently viewed
+    // video starts playing without blocking the GUI thread or waiting in a queue.
+    if (m_proxyRunning) {
+        if (!m_proxyCancelling) {
+            m_proxyCancelling = true;
+            m_proxyProcess.kill();
+        }
+        return;
+    }
+
+    QDir().mkpath(QFileInfo(target).absolutePath());
+    const QString part = target + ".part.mp4";
+    QFile::remove(part);
+    m_activeProxyVideo = wanted;
+    m_activeProxyTarget = target;
+    m_proxyRunning = true;
+    m_proxyCancelling = false;
+
+    m_proxyProcess.start(m_config.ffmpegCmd,
+                         {"-v", "error", "-y", "-i", wanted, "-t", "20", "-vf",
+                          "scale='min(960,iw)':-2:flags=fast_bilinear,fps=24", "-c:v", "libx264", "-preset",
+                          "ultrafast", "-crf", "25", "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", part});
+}
+
+void Backend::finishProxyJob(int exitCode, QProcess::ExitStatus exitStatus) {
+    const bool wasCancelling = m_proxyCancelling;
+    m_proxyRunning = false;
+    m_proxyCancelling = false;
+    const QString finishedVideo = m_activeProxyVideo;
+    const QString target = m_activeProxyTarget;
+    m_activeProxyVideo.clear();
+    m_activeProxyTarget.clear();
+
+    const QString part = target + ".part.mp4";
+    if (wasCancelling) {
+        QFile::remove(part);
+        ensureVideoProxyForCurrentSlide();
+        return;
+    }
+
+    const bool ok = exitStatus == QProcess::NormalExit && exitCode == 0 && QFileInfo(part).size() > 0;
+    if (ok) {
+        QFile::remove(target);
+        QFile::rename(part, target);
+    } else {
+        QFile::remove(part);
+        m_proxyFailed.insert(finishedVideo);
+    }
+    emit currentChanged();
+    ensureVideoProxyForCurrentSlide();
 }
 
 QUrl Backend::previewUrlForBackdrop(const BackdropEntry &backdrop) const {
