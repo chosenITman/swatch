@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Swatch
+Name[da]=Swatch
+Name[ar]=Swatch
+Comment=Scroll through Omarchy themes and backdrops
+Comment[da]=Gennemse Omarchy-temaer og baggrunde
+Comment[ar]=تصفح سمات وخلفيات Omarchy
+Keywords=theme;themes;wallpaper;backdrop;background;scroller;palette;omarchy;
+Exec=swatch
+Icon=swatch
+Terminal=false
+Categories=Utility;Settings;
+StartupWMClass=swatch

@@ -1,0 +1,736 @@
+#include "backend.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QMap>
+#include <QSet>
+#include <QStandardPaths>
+#include <algorithm>
+#include <cmath>
+
+#include "theme.h"
+
+namespace {
+
+double luminance(const QColor &c) {
+    auto linear = [](double v) { return v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4); };
+    return .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
+}
+
+QColor contrastOn(const QColor &bg) {
+    return luminance(bg) > .179 ? QColor("black") : QColor("white");
+}
+
+QStringList imageExtensions() {
+    return {"jpg", "jpeg", "png", "gif", "bmp", "webp"};
+}
+
+QStringList videoExtensions() {
+    return {"mp4", "m4v", "mov", "webm", "mkv", "avi"};
+}
+
+QString readTrimmedFile(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    return QString::fromUtf8(file.readAll()).trimmed();
+}
+
+QString titleCaseWords(const QString &raw) {
+    QString out;
+    out.reserve(raw.size());
+    bool startOfWord = true;
+    for (const QChar ch : raw) {
+        if (ch == '-' || ch == '_' || ch.isSpace()) {
+            if (!out.isEmpty() && out.back() != ' ')
+                out.append(' ');
+            startOfWord = true;
+        } else if (startOfWord) {
+            out.append(ch.toUpper());
+            startOfWord = false;
+        } else {
+            out.append(ch);
+        }
+    }
+    return out.trimmed();
+}
+
+QString resolveStockThemesDir() {
+    const QString omarchyPath = qEnvironmentVariable("OMARCHY_PATH");
+    if (!omarchyPath.isEmpty() && QDir(omarchyPath + "/themes").exists())
+        return omarchyPath + "/themes";
+    return QStringLiteral("/usr/share/omarchy/themes");
+}
+
+} // namespace
+
+Backend::Config Backend::defaultConfig() {
+    Config cfg;
+    cfg.userThemesDir = QDir::homePath() + "/.config/omarchy/themes";
+    cfg.stockThemesDir = resolveStockThemesDir();
+    cfg.userBackgroundsDir = QDir::homePath() + "/.config/omarchy/backgrounds";
+    cfg.currentStateDir = QDir::homePath() + "/.local/state/omarchy/current";
+    const QString cacheBase = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    cfg.thumbnailCacheDir = (cacheBase.isEmpty() ? QDir::tempPath() + "/swatch" : cacheBase) + "/thumbs";
+    cfg.themeAvailableCmd = QStandardPaths::findExecutable("omarchy-theme-available");
+    cfg.ffmpegCmd = QStandardPaths::findExecutable("ffmpeg");
+    return cfg;
+}
+
+QString Backend::formatThemeName(const QString &slug) {
+    return titleCaseWords(slug);
+}
+
+QString Backend::formatBackdropName(const QString &fileName) {
+    const QString base = QFileInfo(fileName).completeBaseName();
+    return titleCaseWords(base.isEmpty() ? fileName : base);
+}
+
+bool Backend::isVideoFile(const QString &fileName) {
+    return videoExtensions().contains(QFileInfo(fileName).suffix().toLower());
+}
+
+bool Backend::isMediaFile(const QString &fileName) {
+    const QString ext = QFileInfo(fileName).suffix().toLower();
+    return imageExtensions().contains(ext) || videoExtensions().contains(ext);
+}
+
+Backend::Backend(QObject *parent)
+    : Backend(defaultConfig(),
+              qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT")
+                  ? std::unique_ptr<ThemeApplier>(std::make_unique<NoopThemeApplier>())
+                  : std::unique_ptr<ThemeApplier>(std::make_unique<OmarchyThemeApplier>()),
+              parent) {}
+
+Backend::Backend(const Config &config, std::unique_ptr<ThemeApplier> applier, QObject *parent)
+    : QObject(parent),
+      m_config(config),
+      m_applier(applier ? std::move(applier) : std::make_unique<NoopThemeApplier>()),
+      m_livePreview(config.livePreviewDefault) {
+    m_applier->setParent(this);
+
+    m_applyDebounce.setSingleShot(true);
+    connect(&m_applyDebounce, &QTimer::timeout, this, [this] { applyCurrent(false); });
+
+    connect(m_applier.get(), &ThemeApplier::busyChanged, this, &Backend::busyChanged);
+    connect(m_applier.get(), &ThemeApplier::applied, this, [this](const QString &, const QString &) {
+        emit appliedStateChanged();
+    });
+    connect(m_applier.get(), &ThemeApplier::failed, this, [this](const QString &kind, const QString &detail) {
+        m_errorKind = kind;
+        m_errorDetail = detail;
+        emit errorChanged();
+    });
+
+    connect(&m_thumbProcess, &QProcess::finished, this, &Backend::finishThumbJob);
+    connect(&m_thumbProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart && m_thumbRunning) {
+            m_thumbFailed.insert(m_activeThumbJob.videoPath);
+            m_thumbPending.remove(m_activeThumbJob.videoPath);
+            m_thumbRunning = false;
+            startNextThumbJob();
+        }
+    });
+
+    reload();
+}
+
+Backend::~Backend() {
+    m_applyDebounce.stop();
+    m_thumbProcess.disconnect();
+    if (m_thumbProcess.state() != QProcess::NotRunning) {
+        m_thumbProcess.kill();
+        m_thumbProcess.waitForFinished(1000);
+    }
+}
+
+void Backend::reload() {
+    const QString prevSlug = currentThemeSlug();
+    const QString prevBgPath = (hasSlides() && m_slides[m_currentSlideIndex].backdropIndex >= 0)
+                                   ? m_themes[m_slides[m_currentSlideIndex].themeIndex]
+                                         .backdrops[m_slides[m_currentSlideIndex].backdropIndex]
+                                         .path
+                                   : QString();
+
+    discoverThemes();
+
+    const QString activeSlug = readTrimmedFile(m_config.currentStateDir + "/theme.name");
+    const QFileInfo activeBgLink(m_config.currentStateDir + "/background");
+    const QString activeBgCanonical =
+        (activeBgLink.exists() || activeBgLink.isSymLink())
+            ? (activeBgLink.canonicalFilePath().isEmpty() ? activeBgLink.symLinkTarget()
+                                                          : activeBgLink.canonicalFilePath())
+            : QString();
+    const QString activeBgFileName = activeBgCanonical.isEmpty() ? QString() : QFileInfo(activeBgCanonical).fileName();
+
+    auto findSlide = [&](const QString &slug, const QString &bgPath, const QString &bgFileName) -> int {
+        if (slug.isEmpty())
+            return -1;
+        int firstForTheme = -1;
+        int filenameMatch = -1;
+        const QString canonicalBg = bgPath.isEmpty() ? QString() : QFileInfo(bgPath).canonicalFilePath();
+        for (int i = 0; i < m_slides.size(); ++i) {
+            const Slide &s = m_slides[i];
+            const ThemeEntry &t = m_themes[s.themeIndex];
+            if (t.slug != slug)
+                continue;
+            if (firstForTheme < 0)
+                firstForTheme = i;
+            if (s.backdropIndex < 0)
+                continue;
+            const BackdropEntry &b = t.backdrops[s.backdropIndex];
+            const QString bCanonical = QFileInfo(b.path).canonicalFilePath();
+            if (!bgPath.isEmpty() && (b.path == bgPath || (!canonicalBg.isEmpty() && bCanonical == canonicalBg)))
+                return i;
+            if (filenameMatch < 0 && !bgFileName.isEmpty() && QFileInfo(b.path).fileName() == bgFileName)
+                filenameMatch = i;
+        }
+        return filenameMatch >= 0 ? filenameMatch : firstForTheme;
+    };
+
+    int targetSlide = -1;
+    if (!m_initialRecorded) {
+        targetSlide = findSlide(activeSlug, activeBgCanonical, activeBgFileName);
+        if (targetSlide < 0 && !m_slides.isEmpty())
+            targetSlide = 0;
+
+        m_initialRecorded = true;
+        m_initialSlideIndex = targetSlide >= 0 ? targetSlide : 0;
+        if (targetSlide >= 0) {
+            const Slide &s = m_slides[targetSlide];
+            const ThemeEntry &t = m_themes[s.themeIndex];
+            m_initialThemeSlug = activeSlug.isEmpty() ? t.slug : activeSlug;
+            if (s.backdropIndex >= 0) {
+                m_initialBackgroundPath = t.backdrops[s.backdropIndex].path;
+                m_initialBackgroundFromUserDir = t.backdrops[s.backdropIndex].fromUserBgDir;
+            } else {
+                m_initialBackgroundPath = activeBgCanonical;
+                m_initialBackgroundFromUserDir = false;
+            }
+        } else {
+            m_initialThemeSlug = activeSlug;
+            m_initialBackgroundPath = activeBgCanonical;
+            m_initialBackgroundFromUserDir = false;
+        }
+        m_applier->setInitialState(m_initialThemeSlug, m_initialBackgroundPath);
+    } else {
+        targetSlide = findSlide(prevSlug, prevBgPath, prevBgPath.isEmpty() ? QString() : QFileInfo(prevBgPath).fileName());
+        if (targetSlide < 0)
+            targetSlide = findSlide(activeSlug, activeBgCanonical, activeBgFileName);
+        if (targetSlide < 0 && !m_slides.isEmpty())
+            targetSlide = 0;
+        const int newInitial = findSlide(m_initialThemeSlug, m_initialBackgroundPath,
+                                         m_initialBackgroundPath.isEmpty() ? QString()
+                                                                           : QFileInfo(m_initialBackgroundPath).fileName());
+        m_initialSlideIndex = newInitial >= 0 ? newInitial : 0;
+    }
+
+    m_currentSlideIndex = targetSlide;
+    emit slidesChanged();
+    emit currentChanged();
+    emit filmstripChanged();
+    emit appliedStateChanged();
+    ensureVideoThumbnailsForCurrentTheme();
+}
+
+bool Backend::isHardwareThemeAvailable(const QString &slug) const {
+    if (m_config.themeAvailableCmd.isEmpty())
+        return false;
+    QProcess proc;
+    proc.start(m_config.themeAvailableCmd, {slug});
+    if (!proc.waitForFinished(1000)) {
+        proc.kill();
+        return false;
+    }
+    return proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
+}
+
+void Backend::discoverThemes() {
+    m_themes.clear();
+    m_slides.clear();
+
+    QSet<QString> userSlugs;
+    QSet<QString> allSlugs;
+
+    auto scanDir = [&](const QString &dirPath, bool isUser) {
+        const QDir dir(dirPath);
+        if (!dir.exists())
+            return;
+        const auto entries = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable);
+        for (const QFileInfo &info : entries) {
+            const QString slug = info.fileName();
+            if (slug.startsWith('.'))
+                continue;
+            if (!isUser && QFileInfo::exists(info.filePath() + "/hardware") && !userSlugs.contains(slug)) {
+                if (!isHardwareThemeAvailable(slug))
+                    continue;
+            }
+            if (isUser)
+                userSlugs.insert(slug);
+            allSlugs.insert(slug);
+        }
+    };
+
+    scanDir(m_config.userThemesDir, true);
+    scanDir(m_config.stockThemesDir, false);
+
+    QStringList sortedSlugs = allSlugs.values();
+    std::sort(sortedSlugs.begin(), sortedSlugs.end(), [](const QString &a, const QString &b) {
+        return QString::compare(a, b, Qt::CaseInsensitive) < 0;
+    });
+
+    for (const QString &slug : sortedSlugs) {
+        const QString userDir = m_config.userThemesDir + "/" + slug;
+        const QString stockDir = m_config.stockThemesDir + "/" + slug;
+
+        ThemeEntry entry;
+        entry.slug = slug;
+        entry.displayName = formatThemeName(slug);
+        entry.isCustom = userSlugs.contains(slug);
+
+        const QString userColors = userDir + "/colors.toml";
+        const QString stockColors = stockDir + "/colors.toml";
+        const QString colorsPath = QFileInfo::exists(userColors) ? userColors : stockColors;
+        const Theme::Palette palette = Theme::readThemeColors(colorsPath);
+
+        auto pick = [&](const QString &key, const QColor &fallback) {
+            return palette.colors.value(key, fallback);
+        };
+        entry.isLight = palette.colors.isEmpty() ? false : palette.light;
+        entry.background = pick("background", QColor("#0e0e10"));
+        entry.foreground = pick("foreground", QColor("#e6e6e9"));
+        entry.accent = pick("accent", QColor("#FFD60A"));
+        entry.accentForeground = contrastOn(entry.accent);
+        entry.selection = pick("selection", QColor("#3a3a40"));
+
+        const QStringList swatchKeys = {"red", "green", "yellow", "blue", "magenta", "cyan"};
+        const QList<QColor> swatchDefaults = {QColor("#f7768e"), QColor("#9ece6a"), QColor("#e0af68"),
+                                              QColor("#7aa2f7"), QColor("#bb9af7"), QColor("#7dcfff")};
+        for (int i = 0; i < swatchKeys.size(); ++i)
+            entry.swatches.append(pick(swatchKeys[i], swatchDefaults[i]));
+
+        // Merge theme backgrounds with user overlay winning on matching
+        // filenames, plus extra user backgrounds from ~/.config/omarchy/backgrounds/<slug>.
+        QMap<QString, BackdropEntry> themeBackdrops;
+        auto collectBgDir = [&](const QString &bgDirPath, bool fromUserBgDir, QMap<QString, BackdropEntry> &target) {
+            const QDir bgDir(bgDirPath);
+            if (!bgDir.exists())
+                return;
+            const auto files = bgDir.entryInfoList(QDir::Files | QDir::Readable, QDir::Name);
+            for (const QFileInfo &info : files) {
+                if (info.fileName().startsWith('.') || !isMediaFile(info.fileName()))
+                    continue;
+                BackdropEntry b;
+                b.path = info.absoluteFilePath();
+                b.displayName = formatBackdropName(info.fileName());
+                b.isVideo = isVideoFile(info.fileName());
+                b.fromUserBgDir = fromUserBgDir;
+                target.insert(info.fileName(), b);
+            }
+        };
+
+        QMap<QString, BackdropEntry> extraBackdrops;
+        collectBgDir(m_config.userBackgroundsDir + "/" + slug, true, extraBackdrops);
+        collectBgDir(stockDir + "/backgrounds", false, themeBackdrops);
+        collectBgDir(userDir + "/backgrounds", false, themeBackdrops);
+
+        QSet<QString> seenCanonical;
+        auto appendSorted = [&](const QMap<QString, BackdropEntry> &map) {
+            QStringList keys = map.keys();
+            std::sort(keys.begin(), keys.end(), [](const QString &a, const QString &b) {
+                return QString::compare(a, b, Qt::CaseInsensitive) < 0;
+            });
+            for (const QString &key : keys) {
+                const BackdropEntry &b = map.value(key);
+                const QString canon = QFileInfo(b.path).canonicalFilePath();
+                const QString dedupKey = canon.isEmpty() ? b.path : canon;
+                if (seenCanonical.contains(dedupKey))
+                    continue;
+                seenCanonical.insert(dedupKey);
+                entry.backdrops.append(b);
+            }
+        };
+        appendSorted(extraBackdrops);
+        appendSorted(themeBackdrops);
+
+        entry.firstSlideIndex = m_slides.size();
+        const int themeIdx = m_themes.size();
+        if (entry.backdrops.isEmpty()) {
+            m_slides.append(Slide{themeIdx, -1});
+        } else {
+            for (int b = 0; b < entry.backdrops.size(); ++b)
+                m_slides.append(Slide{themeIdx, b});
+        }
+        m_themes.append(entry);
+    }
+}
+
+int Backend::currentThemeIndex() const {
+    return hasSlides() ? m_slides[m_currentSlideIndex].themeIndex : -1;
+}
+
+QString Backend::currentThemeSlug() const {
+    const int idx = currentThemeIndex();
+    return idx >= 0 ? m_themes[idx].slug : QString();
+}
+
+QString Backend::currentThemeName() const {
+    const int idx = currentThemeIndex();
+    return idx >= 0 ? m_themes[idx].displayName : QString();
+}
+
+bool Backend::currentThemeIsCustom() const {
+    const int idx = currentThemeIndex();
+    return idx >= 0 ? m_themes[idx].isCustom : false;
+}
+
+bool Backend::currentThemeIsLight() const {
+    const int idx = currentThemeIndex();
+    return idx >= 0 ? m_themes[idx].isLight : false;
+}
+
+QString Backend::previousThemeName() const {
+    if (m_themes.size() <= 1)
+        return {};
+    const int idx = currentThemeIndex();
+    const int prev = (idx - 1 + m_themes.size()) % m_themes.size();
+    return m_themes[prev].displayName;
+}
+
+QString Backend::nextThemeName() const {
+    if (m_themes.size() <= 1)
+        return {};
+    const int idx = currentThemeIndex();
+    const int next = (idx + 1) % m_themes.size();
+    return m_themes[next].displayName;
+}
+
+int Backend::backdropCount() const {
+    const int idx = currentThemeIndex();
+    return idx >= 0 ? m_themes[idx].backdrops.size() : 0;
+}
+
+int Backend::currentBackdropIndex() const {
+    return hasSlides() ? m_slides[m_currentSlideIndex].backdropIndex : -1;
+}
+
+QString Backend::currentBackdropName() const {
+    const int tIdx = currentThemeIndex();
+    const int bIdx = currentBackdropIndex();
+    if (tIdx < 0 || bIdx < 0)
+        return {};
+    return m_themes[tIdx].backdrops[bIdx].displayName;
+}
+
+QUrl Backend::currentBackdropUrl() const {
+    const int tIdx = currentThemeIndex();
+    const int bIdx = currentBackdropIndex();
+    if (tIdx < 0 || bIdx < 0)
+        return {};
+    return previewUrlForBackdrop(m_themes[tIdx].backdrops[bIdx]);
+}
+
+bool Backend::currentBackdropIsVideo() const {
+    const int tIdx = currentThemeIndex();
+    const int bIdx = currentBackdropIndex();
+    if (tIdx < 0 || bIdx < 0)
+        return false;
+    return m_themes[tIdx].backdrops[bIdx].isVideo;
+}
+
+QColor Backend::previewBackground() const {
+    const int idx = currentThemeIndex();
+    return idx >= 0 ? m_themes[idx].background : QColor("#0e0e10");
+}
+
+QColor Backend::previewForeground() const {
+    const int idx = currentThemeIndex();
+    return idx >= 0 ? m_themes[idx].foreground : QColor("#e6e6e9");
+}
+
+QColor Backend::previewAccent() const {
+    const int idx = currentThemeIndex();
+    return idx >= 0 ? m_themes[idx].accent : QColor("#FFD60A");
+}
+
+QColor Backend::previewAccentForeground() const {
+    const int idx = currentThemeIndex();
+    return idx >= 0 ? m_themes[idx].accentForeground : QColor("black");
+}
+
+QColor Backend::previewSelection() const {
+    const int idx = currentThemeIndex();
+    return idx >= 0 ? m_themes[idx].selection : QColor("#3a3a40");
+}
+
+QVariantList Backend::previewSwatches() const {
+    const int idx = currentThemeIndex();
+    return idx >= 0 ? m_themes[idx].swatches : QVariantList();
+}
+
+QVariantList Backend::currentThemeBackdrops() const {
+    QVariantList result;
+    const int tIdx = currentThemeIndex();
+    if (tIdx < 0)
+        return result;
+    const ThemeEntry &theme = m_themes[tIdx];
+    const int curB = currentBackdropIndex();
+    for (int i = 0; i < theme.backdrops.size(); ++i) {
+        const BackdropEntry &b = theme.backdrops[i];
+        QVariantMap item;
+        item.insert("slideIndex", theme.firstSlideIndex + i);
+        item.insert("name", b.displayName);
+        item.insert("previewUrl", previewUrlForBackdrop(b));
+        item.insert("isVideo", b.isVideo);
+        item.insert("isCurrent", i == curB);
+        result.append(item);
+    }
+    return result;
+}
+
+void Backend::setLivePreview(bool enabled) {
+    if (m_livePreview == enabled)
+        return;
+    m_livePreview = enabled;
+    emit livePreviewChanged();
+    if (m_livePreview) {
+        scheduleLiveApply();
+    } else {
+        m_applyDebounce.stop();
+    }
+}
+
+bool Backend::busy() const {
+    return m_applier && m_applier->isBusy();
+}
+
+bool Backend::hasChanges() const {
+    if (!m_liveAppliedAtLeastOnce || !m_applier)
+        return false;
+    return m_applier->appliedThemeSlug() != m_initialThemeSlug
+           || m_applier->appliedBackgroundPath() != m_initialBackgroundPath;
+}
+
+void Backend::nextSlide() {
+    if (m_slides.size() <= 1)
+        return;
+    setCurrentSlideInternal((m_currentSlideIndex + 1) % m_slides.size(), true);
+}
+
+void Backend::previousSlide() {
+    if (m_slides.size() <= 1)
+        return;
+    setCurrentSlideInternal((m_currentSlideIndex - 1 + m_slides.size()) % m_slides.size(), true);
+}
+
+void Backend::nextTheme() {
+    if (m_themes.size() <= 1)
+        return;
+    const int nextIdx = (currentThemeIndex() + 1) % m_themes.size();
+    setCurrentSlideInternal(m_themes[nextIdx].firstSlideIndex, true);
+}
+
+void Backend::previousTheme() {
+    if (m_themes.size() <= 1)
+        return;
+    const int prevIdx = (currentThemeIndex() - 1 + m_themes.size()) % m_themes.size();
+    setCurrentSlideInternal(m_themes[prevIdx].firstSlideIndex, true);
+}
+
+void Backend::selectSlide(int index) {
+    if (index < 0 || index >= m_slides.size() || index == m_currentSlideIndex)
+        return;
+    setCurrentSlideInternal(index, true);
+}
+
+void Backend::goToInitial() {
+    if (!hasSlides() || m_currentSlideIndex == m_initialSlideIndex)
+        return;
+    setCurrentSlideInternal(m_initialSlideIndex, true);
+}
+
+void Backend::toggleLivePreview() {
+    setLivePreview(!m_livePreview);
+}
+
+void Backend::keepAndExit() {
+    if (m_exiting)
+        return;
+    m_exiting = true;
+    m_applyDebounce.stop();
+    if (hasSlides())
+        applyCurrent(true);
+    emit exitRequested();
+}
+
+void Backend::cancelAndExit() {
+    if (m_exiting)
+        return;
+    m_exiting = true;
+    m_applyDebounce.stop();
+    revertToInitial(true);
+    emit exitRequested();
+}
+
+void Backend::cancelOnWindowClose() {
+    if (m_exiting)
+        return;
+    m_exiting = true;
+    m_applyDebounce.stop();
+    revertToInitial(true);
+}
+
+void Backend::setCurrentSlideInternal(int index, bool scheduleApply) {
+    if (index < 0 || index >= m_slides.size())
+        return;
+    const int oldTheme = currentThemeIndex();
+    m_currentSlideIndex = index;
+    clearError();
+    emit currentChanged();
+    emit filmstripChanged();
+    if (oldTheme != currentThemeIndex())
+        ensureVideoThumbnailsForCurrentTheme();
+    if (scheduleApply && m_livePreview)
+        scheduleLiveApply();
+}
+
+void Backend::scheduleLiveApply() {
+    if (!hasSlides() || m_exiting)
+        return;
+    const bool sameTheme = m_applier && currentThemeSlug() == m_applier->appliedThemeSlug();
+    const int interval = sameTheme ? m_config.backdropDebounceMs : m_config.liveDebounceMs;
+    if (interval <= 0) {
+        m_applyDebounce.stop();
+        applyCurrent(false);
+    } else {
+        m_applyDebounce.start(interval);
+    }
+}
+
+void Backend::applyCurrent(bool keepAliveOnExit) {
+    if (!hasSlides() || !m_applier)
+        return;
+    const Slide &s = m_slides[m_currentSlideIndex];
+    const ThemeEntry &t = m_themes[s.themeIndex];
+    ApplyRequest req;
+    req.themeSlug = t.slug;
+    if (s.backdropIndex >= 0) {
+        req.backgroundPath = t.backdrops[s.backdropIndex].path;
+        req.backgroundFromUserDir = t.backdrops[s.backdropIndex].fromUserBgDir;
+    }
+    req.keepAliveOnExit = keepAliveOnExit;
+    m_liveAppliedAtLeastOnce = true;
+    m_applier->apply(req);
+    emit appliedStateChanged();
+}
+
+void Backend::revertToInitial(bool keepAliveOnExit) {
+    if (!m_applier || m_initialThemeSlug.isEmpty())
+        return;
+    if (!hasChanges() && !m_applier->isBusy())
+        return;
+    ApplyRequest req;
+    req.themeSlug = m_initialThemeSlug;
+    req.backgroundPath = m_initialBackgroundPath;
+    req.backgroundFromUserDir = m_initialBackgroundFromUserDir;
+    req.keepAliveOnExit = keepAliveOnExit;
+    m_applier->apply(req);
+    emit appliedStateChanged();
+}
+
+void Backend::clearError() {
+    if (m_errorKind.isEmpty() && m_errorDetail.isEmpty())
+        return;
+    m_errorKind.clear();
+    m_errorDetail.clear();
+    emit errorChanged();
+}
+
+QString Backend::videoThumbnailPath(const QString &videoPath) const {
+    const QFileInfo info(videoPath);
+    const QString key = QString("%1|%2|%3")
+                            .arg(info.canonicalFilePath().isEmpty() ? videoPath : info.canonicalFilePath())
+                            .arg(info.size())
+                            .arg(info.lastModified().toMSecsSinceEpoch());
+    const QByteArray digest = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha1).toHex();
+    return m_config.thumbnailCacheDir + "/" + QString::fromLatin1(digest) + ".jpg";
+}
+
+QUrl Backend::previewUrlForBackdrop(const BackdropEntry &backdrop) const {
+    if (!backdrop.isVideo)
+        return QUrl::fromLocalFile(backdrop.path);
+    const QString cached = videoThumbnailPath(backdrop.path);
+    if (QFileInfo::exists(cached))
+        return QUrl::fromLocalFile(cached);
+    return {};
+}
+
+void Backend::ensureVideoThumbnailsForCurrentTheme() {
+    const int tIdx = currentThemeIndex();
+    if (tIdx < 0 || m_config.ffmpegCmd.isEmpty())
+        return;
+    const ThemeEntry &theme = m_themes[tIdx];
+    const int curB = currentBackdropIndex();
+    if (curB >= 0 && theme.backdrops[curB].isVideo)
+        queueVideoThumbnail(theme.backdrops[curB].path, true);
+    for (int i = 0; i < theme.backdrops.size(); ++i) {
+        if (i != curB && theme.backdrops[i].isVideo)
+            queueVideoThumbnail(theme.backdrops[i].path, false);
+    }
+}
+
+void Backend::queueVideoThumbnail(const QString &videoPath, bool front) {
+    if (m_config.ffmpegCmd.isEmpty() || m_thumbPending.contains(videoPath) || m_thumbFailed.contains(videoPath))
+        return;
+    const QString target = videoThumbnailPath(videoPath);
+    if (QFileInfo::exists(target))
+        return;
+
+    m_thumbPending.insert(videoPath);
+    const ThumbJob job{videoPath, target, false};
+    if (front)
+        m_thumbQueue.prepend(job);
+    else
+        m_thumbQueue.enqueue(job);
+    startNextThumbJob();
+}
+
+void Backend::startNextThumbJob() {
+    if (m_thumbRunning || m_thumbQueue.isEmpty())
+        return;
+    QDir().mkpath(m_config.thumbnailCacheDir);
+    m_activeThumbJob = m_thumbQueue.dequeue();
+    m_thumbRunning = true;
+
+    const QString seek = m_activeThumbJob.retryAtZero ? QStringLiteral("0") : QStringLiteral("1");
+    const QString part = m_activeThumbJob.targetPath + ".part.jpg";
+    QFile::remove(part);
+    m_thumbProcess.start(m_config.ffmpegCmd,
+                         {"-v", "error", "-y", "-ss", seek, "-i", m_activeThumbJob.videoPath, "-frames:v", "1", "-vf",
+                          "scale=1280:-2", "-q:v", "3", part});
+}
+
+void Backend::finishThumbJob(int exitCode, QProcess::ExitStatus exitStatus) {
+    m_thumbRunning = false;
+    const QString part = m_activeThumbJob.targetPath + ".part.jpg";
+    const bool ok = exitStatus == QProcess::NormalExit && exitCode == 0 && QFileInfo(part).size() > 0;
+    if (ok) {
+        QFile::remove(m_activeThumbJob.targetPath);
+        QFile::rename(part, m_activeThumbJob.targetPath);
+        m_thumbPending.remove(m_activeThumbJob.videoPath);
+        emit currentChanged();
+        emit filmstripChanged();
+    } else {
+        QFile::remove(part);
+        if (!m_activeThumbJob.retryAtZero) {
+            m_activeThumbJob.retryAtZero = true;
+            m_thumbQueue.prepend(m_activeThumbJob);
+        } else {
+            m_thumbPending.remove(m_activeThumbJob.videoPath);
+            m_thumbFailed.insert(m_activeThumbJob.videoPath);
+        }
+    }
+    startNextThumbJob();
+}
