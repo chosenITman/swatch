@@ -32,16 +32,16 @@ QStringList videoExtensions() {
     return {"mp4", "m4v", "mov", "webm", "mkv", "avi"};
 }
 
-// Stock and custom themes can ship a looping video for a still wallpaper under
-// backgrounds/loops/<stem>.<video-ext>, matching Omarchy's wallpaper engine.
-QString findCompanionLoopVideo(const QString &backdropPath, const QString &overlayLoopsDir) {
+// Stock and custom themes can ship a companion video for a still wallpaper under
+// backgrounds/<subdir>/<stem>.<video-ext> ("loops" for looping backdrops, "intros"
+// for one-shot intro transitions), matching Omarchy's wallpaper engine.
+QString findCompanionVideo(const QString &backdropPath, const QString &subdir, const QString &overlayDir) {
     const QFileInfo info(backdropPath);
     const QString stem = info.completeBaseName();
     if (stem.isEmpty())
         return {};
-    const QStringList dirs = overlayLoopsDir.isEmpty()
-                                 ? QStringList{info.absolutePath() + "/loops"}
-                                 : QStringList{overlayLoopsDir, info.absolutePath() + "/loops"};
+    const QString stockSubdir = info.absolutePath() + "/" + subdir;
+    const QStringList dirs = overlayDir.isEmpty() ? QStringList{stockSubdir} : QStringList{overlayDir, stockSubdir};
     for (const QString &dirPath : dirs) {
         for (const QString &ext : videoExtensions()) {
             const QString candidate = dirPath + "/" + stem + "." + ext;
@@ -163,6 +163,7 @@ Backend::Backend(const Config &config, std::unique_ptr<ThemeApplier> applier, QO
             m_activeProxyVideo.clear();
             m_activeProxyTarget.clear();
             emit currentChanged();
+            emit navigationLockChanged();
         }
     });
 
@@ -190,6 +191,7 @@ void Backend::reload() {
                                          .backdrops[m_slides[m_currentSlideIndex].backdropIndex]
                                          .path
                                    : QString();
+    const QString prevVideoPath = activeVideoPathForCurrentSlide();
 
     discoverThemes();
 
@@ -265,12 +267,19 @@ void Backend::reload() {
     }
 
     m_currentSlideIndex = targetSlide;
-    emit slidesChanged();
-    emit currentChanged();
-    emit filmstripChanged();
-    emit appliedStateChanged();
+    const QString newVideoPath = activeVideoPathForCurrentSlide();
+    if (newVideoPath.isEmpty() || newVideoPath != prevVideoPath) {
+        m_currentVideoCompleted = false;
+        m_currentVideoFailed = false;
+        m_currentIntroFinished = false;
+    }
     ensureVideoThumbnailsForCurrentTheme();
     ensureVideoProxyForCurrentSlide();
+    emit slidesChanged();
+    emit currentChanged();
+    emit navigationLockChanged();
+    emit filmstripChanged();
+    emit appliedStateChanged();
 }
 
 bool Backend::isHardwareThemeAvailable(const QString &slug) const {
@@ -353,8 +362,9 @@ void Backend::discoverThemes() {
         // filenames, plus extra user backgrounds from ~/.config/omarchy/backgrounds/<slug>.
         QMap<QString, BackdropEntry> themeBackdrops;
         const QString userThemeLoopsDir = userDir + "/backgrounds/loops";
+        const QString userThemeIntrosDir = userDir + "/backgrounds/intros";
         auto collectBgDir = [&](const QString &bgDirPath, bool fromUserBgDir, const QString &overlayLoopsDir,
-                                QMap<QString, BackdropEntry> &target) {
+                                const QString &overlayIntrosDir, QMap<QString, BackdropEntry> &target) {
             const QDir bgDir(bgDirPath);
             if (!bgDir.exists())
                 return;
@@ -368,12 +378,14 @@ void Backend::discoverThemes() {
                 b.fromUserBgDir = fromUserBgDir;
                 if (isVideoFile(info.fileName())) {
                     b.isVideo = true;
-                    b.videoPath = b.path;
+                    b.loopPath = b.path;
                 } else {
-                    const QString loop = findCompanionLoopVideo(b.path, overlayLoopsDir);
-                    if (!loop.isEmpty()) {
+                    const QString intro = findCompanionVideo(b.path, QStringLiteral("intros"), overlayIntrosDir);
+                    const QString loop = findCompanionVideo(b.path, QStringLiteral("loops"), overlayLoopsDir);
+                    if (!intro.isEmpty() || !loop.isEmpty()) {
                         b.isVideo = true;
-                        b.videoPath = loop;
+                        b.introPath = intro;
+                        b.loopPath = loop;
                     }
                 }
                 target.insert(info.fileName(), b);
@@ -381,9 +393,9 @@ void Backend::discoverThemes() {
         };
 
         QMap<QString, BackdropEntry> extraBackdrops;
-        collectBgDir(m_config.userBackgroundsDir + "/" + slug, true, QString(), extraBackdrops);
-        collectBgDir(stockDir + "/backgrounds", false, userThemeLoopsDir, themeBackdrops);
-        collectBgDir(userDir + "/backgrounds", false, QString(), themeBackdrops);
+        collectBgDir(m_config.userBackgroundsDir + "/" + slug, true, QString(), QString(), extraBackdrops);
+        collectBgDir(stockDir + "/backgrounds", false, userThemeLoopsDir, userThemeIntrosDir, themeBackdrops);
+        collectBgDir(userDir + "/backgrounds", false, QString(), QString(), themeBackdrops);
 
         QSet<QString> seenCanonical;
         auto appendSorted = [&](const QMap<QString, BackdropEntry> &map) {
@@ -481,20 +493,43 @@ QUrl Backend::currentBackdropUrl() const {
     return previewUrlForBackdrop(m_themes[tIdx].backdrops[bIdx]);
 }
 
-QUrl Backend::currentBackdropVideoUrl() const {
+QString Backend::activeVideoPathForCurrentSlide() const {
     const int tIdx = currentThemeIndex();
     const int bIdx = currentBackdropIndex();
     if (tIdx < 0 || bIdx < 0)
         return {};
     const BackdropEntry &b = m_themes[tIdx].backdrops[bIdx];
-    if (b.videoPath.isEmpty())
+    if (!m_currentIntroFinished && !b.introPath.isEmpty())
+        return b.introPath;
+    return b.loopPath;
+}
+
+QString Backend::nextProxyNeededForCurrentSlide() const {
+    const int tIdx = currentThemeIndex();
+    const int bIdx = currentBackdropIndex();
+    if (tIdx < 0 || bIdx < 0)
+        return {};
+    const BackdropEntry &b = m_themes[tIdx].backdrops[bIdx];
+    auto needsProxy = [&](const QString &path) {
+        return !path.isEmpty() && !m_proxyFailed.contains(path) && !QFileInfo::exists(videoProxyPath(path));
+    };
+    if (!m_currentIntroFinished && needsProxy(b.introPath))
+        return b.introPath;
+    if (needsProxy(b.loopPath))
+        return b.loopPath;
+    return {};
+}
+
+QUrl Backend::currentBackdropVideoUrl() const {
+    const QString activePath = activeVideoPathForCurrentSlide();
+    if (activePath.isEmpty())
         return {};
     // Serve a cached 960px H.264 preview proxy when ffmpeg is available so 4K
-    // wallpaper loops play smoothly even on software decode alongside the
+    // wallpaper videos play smoothly even on software decode alongside the
     // desktop wallpaper engine.
-    if (m_config.ffmpegCmd.isEmpty() || m_proxyFailed.contains(b.videoPath))
-        return QUrl::fromLocalFile(b.videoPath);
-    const QString proxy = videoProxyPath(b.videoPath);
+    if (m_config.ffmpegCmd.isEmpty() || m_proxyFailed.contains(activePath))
+        return QUrl::fromLocalFile(activePath);
+    const QString proxy = videoProxyPath(activePath);
     if (QFileInfo::exists(proxy))
         return QUrl::fromLocalFile(proxy);
     return {};
@@ -508,11 +543,82 @@ bool Backend::currentBackdropIsVideo() const {
     return m_themes[tIdx].backdrops[bIdx].isVideo;
 }
 
+int Backend::currentBackdropVideoMaxLoops() const {
+    const int tIdx = currentThemeIndex();
+    const int bIdx = currentBackdropIndex();
+    if (tIdx < 0 || bIdx < 0)
+        return 4;
+    const BackdropEntry &b = m_themes[tIdx].backdrops[bIdx];
+    if (!m_currentIntroFinished && !b.introPath.isEmpty())
+        return 1;
+    return 4;
+}
+
 bool Backend::videoPlaybackEnabled() const {
     if (m_config.forceVideoPlayback)
         return true;
     return QGuiApplication::platformName() != QStringLiteral("offscreen")
            && !qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT");
+}
+
+bool Backend::navigationLocked() const {
+    if (!hasSlides() || !videoPlaybackEnabled() || !currentBackdropIsVideo())
+        return false;
+    if (m_currentVideoCompleted || m_currentVideoFailed)
+        return false;
+    return m_proxyRunning || !currentBackdropVideoUrl().isEmpty();
+}
+
+void Backend::markCurrentVideoCompleted(const QUrl &source) {
+    if (source.isEmpty() || source != currentBackdropVideoUrl())
+        return;
+
+    const bool wasLocked = navigationLocked();
+    m_currentVideoCompleted = true;
+
+    const int tIdx = currentThemeIndex();
+    const int bIdx = currentBackdropIndex();
+    bool chainedToLoop = false;
+    if (tIdx >= 0 && bIdx >= 0) {
+        const BackdropEntry &b = m_themes[tIdx].backdrops[bIdx];
+        if (!m_currentIntroFinished && !b.introPath.isEmpty() && !b.loopPath.isEmpty()) {
+            m_currentIntroFinished = true;
+            chainedToLoop = true;
+        }
+    }
+
+    if (wasLocked != navigationLocked())
+        emit navigationLockChanged();
+    if (chainedToLoop) {
+        ensureVideoProxyForCurrentSlide();
+        emit currentChanged();
+    }
+}
+
+void Backend::markCurrentVideoPlaybackFailed(const QUrl &source) {
+    if (source.isEmpty() || source != currentBackdropVideoUrl())
+        return;
+
+    const bool wasLocked = navigationLocked();
+    m_currentVideoFailed = true;
+
+    const int tIdx = currentThemeIndex();
+    const int bIdx = currentBackdropIndex();
+    bool chainedToLoop = false;
+    if (tIdx >= 0 && bIdx >= 0) {
+        const BackdropEntry &b = m_themes[tIdx].backdrops[bIdx];
+        if (!m_currentIntroFinished && !b.introPath.isEmpty() && !b.loopPath.isEmpty()) {
+            m_currentIntroFinished = true;
+            chainedToLoop = true;
+        }
+    }
+
+    if (wasLocked != navigationLocked())
+        emit navigationLockChanged();
+    if (chainedToLoop) {
+        ensureVideoProxyForCurrentSlide();
+        emit currentChanged();
+    }
 }
 
 QColor Backend::previewBackground() const {
@@ -589,39 +695,39 @@ bool Backend::hasChanges() const {
 }
 
 void Backend::nextSlide() {
-    if (m_slides.size() <= 1)
+    if (m_slides.size() <= 1 || navigationLocked())
         return;
     setCurrentSlideInternal((m_currentSlideIndex + 1) % m_slides.size(), true);
 }
 
 void Backend::previousSlide() {
-    if (m_slides.size() <= 1)
+    if (m_slides.size() <= 1 || navigationLocked())
         return;
     setCurrentSlideInternal((m_currentSlideIndex - 1 + m_slides.size()) % m_slides.size(), true);
 }
 
 void Backend::nextTheme() {
-    if (m_themes.size() <= 1)
+    if (m_themes.size() <= 1 || navigationLocked())
         return;
     const int nextIdx = (currentThemeIndex() + 1) % m_themes.size();
     setCurrentSlideInternal(m_themes[nextIdx].firstSlideIndex, true);
 }
 
 void Backend::previousTheme() {
-    if (m_themes.size() <= 1)
+    if (m_themes.size() <= 1 || navigationLocked())
         return;
     const int prevIdx = (currentThemeIndex() - 1 + m_themes.size()) % m_themes.size();
     setCurrentSlideInternal(m_themes[prevIdx].firstSlideIndex, true);
 }
 
 void Backend::selectSlide(int index) {
-    if (index < 0 || index >= m_slides.size() || index == m_currentSlideIndex)
+    if (index < 0 || index >= m_slides.size() || index == m_currentSlideIndex || navigationLocked())
         return;
     setCurrentSlideInternal(index, true);
 }
 
 void Backend::goToInitial() {
-    if (!hasSlides() || m_currentSlideIndex == m_initialSlideIndex)
+    if (!hasSlides() || m_currentSlideIndex == m_initialSlideIndex || navigationLocked())
         return;
     setCurrentSlideInternal(m_initialSlideIndex, true);
 }
@@ -662,12 +768,16 @@ void Backend::setCurrentSlideInternal(int index, bool scheduleApply) {
         return;
     const int oldTheme = currentThemeIndex();
     m_currentSlideIndex = index;
+    m_currentVideoCompleted = false;
+    m_currentVideoFailed = false;
+    m_currentIntroFinished = false;
     clearError();
-    emit currentChanged();
-    emit filmstripChanged();
     if (oldTheme != currentThemeIndex())
         ensureVideoThumbnailsForCurrentTheme();
     ensureVideoProxyForCurrentSlide();
+    emit currentChanged();
+    emit navigationLockChanged();
+    emit filmstripChanged();
     if (scheduleApply && m_livePreview)
         scheduleLiveApply();
 }
@@ -747,9 +857,7 @@ QString Backend::videoProxyPath(const QString &videoPath) const {
 void Backend::ensureVideoProxyForCurrentSlide() {
     if (m_config.ffmpegCmd.isEmpty() || !videoPlaybackEnabled())
         return;
-    const int tIdx = currentThemeIndex();
-    const int bIdx = currentBackdropIndex();
-    const QString wanted = (tIdx >= 0 && bIdx >= 0) ? m_themes[tIdx].backdrops[bIdx].videoPath : QString();
+    const QString wanted = nextProxyNeededForCurrentSlide();
 
     if (wanted.isEmpty() || m_proxyFailed.contains(wanted))
         return;
@@ -811,12 +919,13 @@ void Backend::finishProxyJob(int exitCode, QProcess::ExitStatus exitStatus) {
     }
     emit currentChanged();
     ensureVideoProxyForCurrentSlide();
+    emit navigationLockChanged();
 }
 
 QUrl Backend::previewUrlForBackdrop(const BackdropEntry &backdrop) const {
-    // Companion loop videos already have a still image at backdrop.path; only
-    // standalone video files need an extracted ffmpeg poster frame.
-    if (!backdrop.isVideo || backdrop.videoPath != backdrop.path)
+    // Companion loop/intro videos already have a still image at backdrop.path;
+    // only standalone video files need an extracted ffmpeg poster frame.
+    if (!backdrop.isVideo || backdrop.loopPath != backdrop.path)
         return QUrl::fromLocalFile(backdrop.path);
     const QString cached = videoThumbnailPath(backdrop.path);
     if (QFileInfo::exists(cached))
@@ -830,7 +939,7 @@ void Backend::ensureVideoThumbnailsForCurrentTheme() {
         return;
     const ThemeEntry &theme = m_themes[tIdx];
     const int curB = currentBackdropIndex();
-    auto needsPoster = [](const BackdropEntry &b) { return b.isVideo && b.videoPath == b.path; };
+    auto needsPoster = [](const BackdropEntry &b) { return b.isVideo && b.loopPath == b.path; };
     if (curB >= 0 && needsPoster(theme.backdrops[curB]))
         queueVideoThumbnail(theme.backdrops[curB].path, true);
     for (int i = 0; i < theme.backdrops.size(); ++i) {

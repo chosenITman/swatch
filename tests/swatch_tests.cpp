@@ -406,6 +406,7 @@ private slots:
 
         // Starts on beta-night's 01-forest.png, which has a companion loop video.
         QVERIFY(backend.currentBackdropIsVideo());
+        QCOMPARE(backend.currentBackdropVideoMaxLoops(), 4);
         QCOMPARE(backend.currentBackdropVideoUrl(), QUrl::fromLocalFile(loopPath));
         QCOMPARE(backend.currentBackdropUrl(),
                  QUrl::fromLocalFile(cfg.stockThemesDir + "/beta-night/backgrounds/01-forest.png"));
@@ -414,6 +415,43 @@ private slots:
         backend.keepAndExit();
         QCOMPARE(applier->calls.size(), 1);
         QVERIFY(applier->calls.last().backgroundPath.endsWith("/backgrounds/01-forest.png"));
+    }
+
+    void companionIntroVideoChainsIntoLoopAndUnlocks() {
+        QTemporaryDir dir;
+        Backend::Config cfg = makeSampleFixture(dir);
+        const QString introPath = cfg.stockThemesDir + "/alpha/backgrounds/intros/01-dawn.mp4";
+        write(introPath, "fake-intro");
+        // When both intro and loop exist, play intro once (unlocking on completion), then chain into the 4-loop video.
+        const QString loopPath = cfg.stockThemesDir + "/beta-night/backgrounds/loops/01-forest.mp4";
+        const QString betaIntroPath = cfg.stockThemesDir + "/beta-night/backgrounds/intros/01-forest.mp4";
+        write(loopPath, "fake-loop");
+        write(betaIntroPath, "fake-beta-intro");
+        cfg.ffmpegCmd.clear();
+        cfg.forceVideoPlayback = true;
+
+        Backend backend(cfg, std::make_unique<FakeApplier>());
+        QCOMPARE(backend.currentThemeSlug(), QString("beta-night"));
+        QCOMPARE(backend.currentBackdropVideoUrl(), QUrl::fromLocalFile(betaIntroPath));
+        QCOMPARE(backend.currentBackdropVideoMaxLoops(), 1);
+        QVERIFY(backend.navigationLocked());
+
+        // Completing the intro unlocks navigation and hands off to the companion loop video.
+        backend.markCurrentVideoCompleted(QUrl::fromLocalFile(betaIntroPath));
+        QVERIFY(!backend.navigationLocked());
+        QCOMPARE(backend.currentBackdropVideoUrl(), QUrl::fromLocalFile(loopPath));
+        QCOMPARE(backend.currentBackdropVideoMaxLoops(), 4);
+
+        // Intro-only backdrop plays once and stays on its intro video with maxLoops == 1.
+        backend.selectSlide(0); // alpha / 01-dawn
+        QCOMPARE(backend.currentThemeSlug(), QString("alpha"));
+        QVERIFY(backend.currentBackdropIsVideo());
+        QCOMPARE(backend.currentBackdropVideoUrl(), QUrl::fromLocalFile(introPath));
+        QCOMPARE(backend.currentBackdropVideoMaxLoops(), 1);
+        QVERIFY(backend.navigationLocked());
+        backend.markCurrentVideoCompleted(QUrl::fromLocalFile(introPath));
+        QVERIFY(!backend.navigationLocked());
+        QCOMPARE(backend.currentBackdropVideoUrl(), QUrl::fromLocalFile(introPath));
     }
 
     void backdropVideoComponentPlaysRealClip() {
@@ -480,6 +518,133 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(obj->property("ready").toBool(), 5000);
         QTest::qWait(650);
         QVERIFY(obj->property("ready").toBool());
+        obj->setProperty("playing", false);
+    }
+
+    void videoLocksNavigationUntilFirstPassCompletesOrFails() {
+        QTemporaryDir dir;
+        Backend::Config cfg = makeSampleFixture(dir);
+        const QString loopPath = cfg.stockThemesDir + "/beta-night/backgrounds/loops/01-forest.mp4";
+        write(loopPath, "fake-loop");
+        cfg.ffmpegCmd.clear();
+        cfg.forceVideoPlayback = true;
+
+        Backend backend(cfg, std::make_unique<FakeApplier>());
+        const int videoSlide = backend.currentSlideIndex();
+        QVERIFY(backend.currentBackdropIsVideo());
+        QVERIFY(backend.navigationLocked());
+
+        // Every navigation action is blocked until the video finishes its first pass.
+        backend.nextSlide();
+        QCOMPARE(backend.currentSlideIndex(), videoSlide);
+        backend.previousSlide();
+        QCOMPARE(backend.currentSlideIndex(), videoSlide);
+        backend.nextTheme();
+        QCOMPARE(backend.currentSlideIndex(), videoSlide);
+        backend.previousTheme();
+        QCOMPARE(backend.currentSlideIndex(), videoSlide);
+        backend.selectSlide(0);
+        QCOMPARE(backend.currentSlideIndex(), videoSlide);
+
+        // Stale completion for another URL does not unlock.
+        backend.markCurrentVideoCompleted(QUrl::fromLocalFile("/tmp/other.mp4"));
+        QVERIFY(backend.navigationLocked());
+
+        // Completing the current video unlocks navigation.
+        QSignalSpy lockSpy(&backend, &Backend::navigationLockChanged);
+        backend.markCurrentVideoCompleted(backend.currentBackdropVideoUrl());
+        QVERIFY(!backend.navigationLocked());
+        QCOMPARE(lockSpy.count(), 1);
+
+        backend.nextSlide();
+        QCOMPARE(backend.currentThemeSlug(), QString("minimal-slate"));
+        QVERIFY(!backend.navigationLocked());
+
+        // Returning to the video locks again; playback failure also unlocks so the user is never trapped.
+        backend.previousSlide();
+        QCOMPARE(backend.currentSlideIndex(), videoSlide);
+        QVERIFY(backend.navigationLocked());
+        backend.markCurrentVideoPlaybackFailed(backend.currentBackdropVideoUrl());
+        QVERIFY(!backend.navigationLocked());
+        backend.nextTheme();
+        QCOMPARE(backend.currentThemeSlug(), QString("minimal-slate"));
+    }
+
+    void backdropVideoEmitsFirstPassCompletedAndKeepsLooping() {
+        QTemporaryDir dir;
+        const QString clip = dir.filePath("short-loop.mp4");
+        QProcess ffmpeg;
+        ffmpeg.start("ffmpeg", {"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=160x90:d=0.5",
+                                "-c:v", "libx264", "-pix_fmt", "yuv420p", clip});
+        QVERIFY2(ffmpeg.waitForFinished(10000) && ffmpeg.exitCode() == 0,
+                 qPrintable(QString::fromUtf8(ffmpeg.readAllStandardError())));
+
+        QQmlEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        QQmlComponent component(&engine, QUrl("qrc:/BackdropVideo.qml"));
+        QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> obj(component.create());
+        QVERIFY2(obj != nullptr, qPrintable(component.errorString()));
+
+        QSignalSpy passSpy(obj.get(), SIGNAL(firstPassCompleted(QUrl)));
+        QVERIFY(passSpy.isValid());
+
+        const QUrl clipUrl = QUrl::fromLocalFile(clip);
+        obj->setProperty("source", clipUrl);
+        obj->setProperty("playing", true);
+        QVERIFY(!obj->property("completedFirstPass").toBool());
+
+        // Wait for the 0.5s video to complete at least one full playthrough.
+        QTRY_COMPARE_WITH_TIMEOUT(passSpy.count(), 1, 5000);
+        QVERIFY(obj->property("completedFirstPass").toBool());
+        QCOMPARE(passSpy.at(0).at(0).toUrl(), clipUrl);
+
+        // Video stays playing on subsequent loops without re-emitting firstPassCompleted,
+        // then stops automatically once maxLoops (4) finishes.
+        QCOMPARE(obj->property("maxLoops").toInt(), 4);
+        QVERIFY(!obj->property("finishedAllLoops").toBool());
+        QTest::qWait(350);
+        QVERIFY(obj->property("ready").toBool());
+        QCOMPARE(passSpy.count(), 1);
+
+        QTRY_VERIFY_WITH_TIMEOUT(obj->property("finishedAllLoops").toBool(), 5000);
+        QCOMPARE(obj->property("completedLoops").toInt(), 4);
+        QTRY_VERIFY_WITH_TIMEOUT(!obj->property("ready").toBool(), 2000);
+        QCOMPARE(passSpy.count(), 1);
+
+        obj->setProperty("playing", false);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
+    void backdropVideoSinglePassIntroStopsAfterOnePass() {
+        QTemporaryDir dir;
+        const QString clip = dir.filePath("intro.mp4");
+        QProcess ffmpeg;
+        ffmpeg.start("ffmpeg", {"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=purple:s=160x90:d=0.4",
+                                "-c:v", "libx264", "-pix_fmt", "yuv420p", clip});
+        QVERIFY2(ffmpeg.waitForFinished(10000) && ffmpeg.exitCode() == 0,
+                 qPrintable(QString::fromUtf8(ffmpeg.readAllStandardError())));
+
+        QQmlEngine engine;
+        QQmlComponent component(&engine, QUrl("qrc:/BackdropVideo.qml"));
+        QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> obj(component.create());
+        QVERIFY2(obj != nullptr, qPrintable(component.errorString()));
+
+        QSignalSpy passSpy(obj.get(), SIGNAL(firstPassCompleted(QUrl)));
+        const QUrl clipUrl = QUrl::fromLocalFile(clip);
+        obj->setProperty("maxLoops", 1);
+        obj->setProperty("source", clipUrl);
+        obj->setProperty("playing", true);
+
+        QTRY_COMPARE_WITH_TIMEOUT(passSpy.count(), 1, 5000);
+        QVERIFY(obj->property("finishedAllLoops").toBool());
+        QCOMPARE(obj->property("completedLoops").toInt(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!obj->property("ready").toBool(), 2000);
         obj->setProperty("playing", false);
     }
 
@@ -743,6 +908,21 @@ private slots:
         // Left arrow steps back to minimal-slate.
         QTest::keyClick(window, Qt::Key_Left);
         QCOMPARE(title->property("text").toString(), QString("Minimal Slate"));
+
+        // T cycles through all backdrop reveal effects (Wipe -> Fade -> Slide -> Zoom -> Instant -> Wipe).
+        auto *revealLabel = item(window->contentItem(), "revealLabel");
+        QVERIFY(revealLabel);
+        QCOMPARE(revealLabel->property("text").toString(), QString("Wipe"));
+        QTest::keyClick(window, Qt::Key_T);
+        QCOMPARE(revealLabel->property("text").toString(), QString("Fade"));
+        QTest::keyClick(window, Qt::Key_T);
+        QCOMPARE(revealLabel->property("text").toString(), QString("Slide"));
+        QTest::keyClick(window, Qt::Key_T);
+        QCOMPARE(revealLabel->property("text").toString(), QString("Zoom"));
+        QTest::keyClick(window, Qt::Key_T);
+        QCOMPARE(revealLabel->property("text").toString(), QString("Instant"));
+        QTest::keyClick(window, Qt::Key_T);
+        QCOMPARE(revealLabel->property("text").toString(), QString("Wipe"));
 
         // Space toggles Live preview pill text.
         auto *liveLabel = item(window->contentItem(), "liveLabel");

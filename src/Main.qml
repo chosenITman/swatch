@@ -1,7 +1,9 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
+import QtQuick.Effects
 import QtQuick.Layouts
+import QtQuick.Shapes
 
 ApplicationWindow {
     id: win
@@ -28,6 +30,27 @@ ApplicationWindow {
     // backdrop (deferred past first frame so the window always opens instantly),
     // then keep it warm so switching between videos stays smooth.
     property bool everShownVideo: false
+    readonly property var videoItem: videoLoader.status === Loader.Ready ? videoLoader.item : null
+    readonly property var revealModes: ["wipe", "fade", "slide", "zoom", "instant"]
+    property int revealModeIndex: 0
+    readonly property string revealMode: revealModes[revealModeIndex]
+    property int lastSlideIndex: -1
+
+    function cycleRevealMode() {
+        revealModeIndex = (revealModeIndex + 1) % revealModes.length
+    }
+
+    function revealModeLabel() {
+        if (revealMode === "fade")
+            return qsTr("Fade")
+        if (revealMode === "slide")
+            return qsTr("Slide")
+        if (revealMode === "zoom")
+            return qsTr("Zoom")
+        if (revealMode === "instant")
+            return qsTr("Instant")
+        return qsTr("Wipe")
+    }
 
     Timer {
         id: videoLoadTimer
@@ -45,7 +68,11 @@ ApplicationWindow {
     }
 
     onClosing: backend.cancelOnWindowClose()
-    Component.onCompleted: maybeActivateVideo()
+    Component.onCompleted: {
+        win.lastSlideIndex = backend.currentSlideIndex
+        heroFrame.displayedBackdropUrl = backend.currentBackdropUrl
+        maybeActivateVideo()
+    }
 
     Connections {
         target: backend
@@ -54,6 +81,16 @@ ApplicationWindow {
         }
         function onCurrentChanged() {
             win.maybeActivateVideo()
+            const cur = backend.currentSlideIndex
+            const total = backend.slideCount
+            if (win.lastSlideIndex >= 0 && cur >= 0 && cur !== win.lastSlideIndex && total > 1) {
+                const forwardDist = (cur - win.lastSlideIndex + total) % total
+                const backwardDist = (win.lastSlideIndex - cur + total) % total
+                const forward = forwardDist <= backwardDist
+                heroFrame.revealDirection = (forward ? 1 : -1) * (win.rightToLeft ? -1 : 1)
+            }
+            win.lastSlideIndex = cur
+            heroFrame.transitionTo(backend.currentBackdropUrl)
             if (backend.currentBackdropIndex >= 0 && filmstrip.count > backend.currentBackdropIndex)
                 filmstrip.positionViewAtIndex(backend.currentBackdropIndex, ListView.Contain)
         }
@@ -73,16 +110,17 @@ ApplicationWindow {
         return ""
     }
 
-    Shortcut { sequence: "Right"; enabled: !help.opened; onActivated: backend.nextSlide() }
-    Shortcut { sequence: "Left"; enabled: !help.opened; onActivated: backend.previousSlide() }
-    Shortcut { sequence: "Down"; enabled: !help.opened; onActivated: backend.nextTheme() }
-    Shortcut { sequence: "Up"; enabled: !help.opened; onActivated: backend.previousTheme() }
-    Shortcut { sequence: "PgDown"; enabled: !help.opened; onActivated: backend.nextTheme() }
-    Shortcut { sequence: "PgUp"; enabled: !help.opened; onActivated: backend.previousTheme() }
+    Shortcut { sequence: "Right"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.nextSlide() }
+    Shortcut { sequence: "Left"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.previousSlide() }
+    Shortcut { sequence: "Down"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.nextTheme() }
+    Shortcut { sequence: "Up"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.previousTheme() }
+    Shortcut { sequence: "PgDown"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.nextTheme() }
+    Shortcut { sequence: "PgUp"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.previousTheme() }
     Shortcut { sequence: "Return"; enabled: !help.opened && backend.hasSlides; onActivated: backend.keepAndExit() }
     Shortcut { sequence: "Enter"; enabled: !help.opened && backend.hasSlides; onActivated: backend.keepAndExit() }
     Shortcut { sequence: "Space"; enabled: !help.opened; onActivated: backend.toggleLivePreview() }
-    Shortcut { sequence: "Home"; enabled: !help.opened; onActivated: backend.goToInitial() }
+    Shortcut { sequence: "T"; enabled: !help.opened; onActivated: win.cycleRevealMode() }
+    Shortcut { sequence: "Home"; enabled: !help.opened && !backend.navigationLocked; onActivated: backend.goToInitial() }
     Shortcut { sequence: "R"; enabled: !help.opened; onActivated: backend.reload() }
     Shortcut { sequence: "?"; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Escape"; enabled: !help.opened; onActivated: backend.cancelAndExit() }
@@ -104,7 +142,7 @@ ApplicationWindow {
         WheelHandler {
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             onWheel: function(event) {
-                if (help.opened || wheelCooldown.running || !backend.hasSlides)
+                if (help.opened || wheelCooldown.running || !backend.hasSlides || backend.navigationLocked)
                     return
                 const delta = Math.abs(event.angleDelta.x) > Math.abs(event.angleDelta.y)
                     ? event.angleDelta.x
@@ -213,20 +251,56 @@ ApplicationWindow {
                         Rectangle {
                             visible: backend.hasSlides && backend.currentBackdropIsVideo
                             radius: Math.min(4, theme.radius)
-                            color: win.surfaceColor
-                            border.color: win.borderColor
+                            color: backend.navigationLocked
+                                ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
+                                : win.surfaceColor
+                            border.color: backend.navigationLocked ? theme.accent : win.borderColor
                             border.width: 1
                             implicitWidth: videoBadgeLabel.implicitWidth + 12
                             implicitHeight: videoBadgeLabel.implicitHeight + 6
 
                             Label {
                                 id: videoBadgeLabel
+                                objectName: "videoBadgeLabel"
                                 anchors.centerIn: parent
-                                text: qsTr("Video")
+                                text: !backend.navigationLocked
+                                    ? qsTr("Video")
+                                    : (win.videoItem && win.videoItem.ready && win.videoItem.duration > 0
+                                        ? qsTr("Video · %1s").arg(win.formatCount(win.videoItem.remainingSeconds))
+                                        : qsTr("Preparing video…"))
                                 font.pixelSize: 11
-                                color: win.mutedColor
+                                color: backend.navigationLocked ? theme.foreground : win.mutedColor
                             }
                         }
+                    }
+                }
+
+                // Backdrop reveal effect pill (Wipe, Fade, Slide, Zoom, Instant).
+                Rectangle {
+                    id: revealToggle
+                    objectName: "revealToggle"
+                    radius: theme.radius
+                    color: revealMouse.containsMouse ? win.surfaceColor : "transparent"
+                    border.color: win.borderColor
+                    border.width: 1
+                    implicitWidth: revealLabel.implicitWidth + 20
+                    implicitHeight: 36
+
+                    Label {
+                        id: revealLabel
+                        objectName: "revealLabel"
+                        anchors.centerIn: parent
+                        text: win.revealModeLabel()
+                        font.pixelSize: 13
+                        color: win.mutedColor
+                    }
+
+                    MouseArea {
+                        id: revealMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: win.cycleRevealMode()
                     }
                 }
 
@@ -336,16 +410,165 @@ ApplicationWindow {
                 border.width: 1
                 clip: true
 
+                property url displayedBackdropUrl
+                property url incomingBackdropUrl
+                property real revealProgress: 1
+                property int revealDirection: 1
+
+                function startReveal() {
+                    if (incomingBackdropUrl.toString() === "")
+                        return
+                    if (win.revealMode === "fade") {
+                        revealAnimation.duration = 320
+                        revealAnimation.easing.type = Easing.InOutQuad
+                    } else if (win.revealMode === "slide") {
+                        revealAnimation.duration = 360
+                        revealAnimation.easing.type = Easing.OutCubic
+                    } else if (win.revealMode === "zoom") {
+                        revealAnimation.duration = 420
+                        revealAnimation.easing.type = Easing.OutCubic
+                    } else {
+                        revealAnimation.duration = 840
+                        revealAnimation.easing.type = Easing.OutCubic
+                    }
+                    revealAnimation.restart()
+                }
+
+                function transitionTo(nextUrl) {
+                    const nextStr = nextUrl.toString()
+                    const currentStr = displayedBackdropUrl.toString()
+                    const incomingStr = incomingBackdropUrl.toString()
+                    if (nextStr === "") {
+                        revealAnimation.stop()
+                        displayedBackdropUrl = ""
+                        incomingBackdropUrl = ""
+                        revealProgress = 1
+                        return
+                    }
+                    if (nextStr === incomingStr && revealAnimation.running)
+                        return
+                    if (currentStr === "" || nextStr === currentStr || win.revealMode === "instant") {
+                        revealAnimation.stop()
+                        displayedBackdropUrl = nextUrl
+                        incomingBackdropUrl = ""
+                        revealProgress = 1
+                        return
+                    }
+                    revealAnimation.stop()
+                    if (incomingStr !== "")
+                        displayedBackdropUrl = incomingBackdropUrl
+                    revealProgress = 0
+                    incomingBackdropUrl = nextUrl
+                    if (incomingImage.status === Image.Ready)
+                        startReveal()
+                }
+
+                NumberAnimation {
+                    id: revealAnimation
+                    target: heroFrame
+                    property: "revealProgress"
+                    from: 0
+                    to: 1
+                    duration: 840
+                    easing.type: Easing.OutCubic
+                    onFinished: {
+                        if (heroFrame.incomingBackdropUrl.toString() !== "") {
+                            heroFrame.displayedBackdropUrl = heroFrame.incomingBackdropUrl
+                            heroFrame.incomingBackdropUrl = ""
+                        }
+                        heroFrame.revealProgress = 1
+                    }
+                }
+
                 Image {
                     id: heroImage
                     objectName: "heroImage"
                     anchors.fill: parent
-                    visible: backend.hasSlides && backend.currentBackdropUrl.toString() !== ""
-                    source: backend.currentBackdropUrl
+                    visible: backend.hasSlides && heroFrame.displayedBackdropUrl.toString() !== ""
+                    source: heroFrame.displayedBackdropUrl
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
                     smooth: true
                     cache: true
+                }
+
+                Item {
+                    id: incomingLayer
+                    objectName: "incomingLayer"
+                    width: parent.width
+                    height: parent.height
+                    visible: backend.hasSlides
+                        && heroFrame.incomingBackdropUrl.toString() !== ""
+                        && incomingImage.status === Image.Ready
+                    x: win.revealMode === "slide"
+                        ? heroFrame.revealDirection * heroFrame.width * (1 - heroFrame.revealProgress)
+                        : 0
+                    opacity: (win.revealMode === "fade" || win.revealMode === "zoom")
+                        ? heroFrame.revealProgress
+                        : 1
+                    scale: win.revealMode === "zoom"
+                        ? 1.0 + 0.07 * (1 - heroFrame.revealProgress)
+                        : 1.0
+                    layer.enabled: win.revealMode === "wipe" && incomingLayer.visible
+                    layer.smooth: true
+                    layer.effect: MultiEffect {
+                        maskEnabled: true
+                        maskSource: revealMask
+                        maskThresholdMin: 0.5
+                        maskSpreadAtMin: 0.02
+                    }
+
+                    Image {
+                        id: incomingImage
+                        anchors.fill: parent
+                        source: heroFrame.incomingBackdropUrl
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        smooth: true
+                        cache: true
+                        onStatusChanged: {
+                            if (status === Image.Ready
+                                && heroFrame.incomingBackdropUrl.toString() !== ""
+                                && heroFrame.revealProgress < 1
+                                && !revealAnimation.running) {
+                                heroFrame.startReveal()
+                            } else if (status === Image.Error && heroFrame.incomingBackdropUrl.toString() !== "") {
+                                heroFrame.displayedBackdropUrl = heroFrame.incomingBackdropUrl
+                                heroFrame.incomingBackdropUrl = ""
+                                heroFrame.revealProgress = 1
+                            }
+                        }
+                    }
+                }
+
+                // Slanted center-outward wipe mask matching Omarchy's desktop background reveal.
+                Item {
+                    id: revealMask
+                    anchors.fill: parent
+                    visible: false
+                    layer.enabled: win.revealMode === "wipe" && incomingLayer.visible
+
+                    readonly property real slant: -0.18
+                    readonly property real centerTop: width / 2 - slant * height / 2
+                    readonly property real centerBottom: width / 2 + slant * height / 2
+                    readonly property real reach: width / 2 + Math.abs(slant) * height / 2 + 4
+                    readonly property real spread: reach * heroFrame.revealProgress
+
+                    Shape {
+                        anchors.fill: parent
+                        antialiasing: true
+                        preferredRendererType: Shape.CurveRenderer
+                        ShapePath {
+                            fillColor: "white"
+                            strokeColor: "transparent"
+                            startX: revealMask.centerTop - revealMask.spread
+                            startY: 0
+                            PathLine { x: revealMask.centerTop + revealMask.spread; y: 0 }
+                            PathLine { x: revealMask.centerBottom + revealMask.spread; y: revealMask.height }
+                            PathLine { x: revealMask.centerBottom - revealMask.spread; y: revealMask.height }
+                            PathLine { x: revealMask.centerTop - revealMask.spread; y: 0 }
+                        }
+                    }
                 }
 
                 Loader {
@@ -354,6 +577,13 @@ ApplicationWindow {
                     anchors.fill: parent
                     active: win.everShownVideo
                     source: "qrc:/BackdropVideo.qml"
+                }
+
+                Binding {
+                    target: videoLoader.item
+                    property: "maxLoops"
+                    value: backend.currentBackdropVideoMaxLoops
+                    when: videoLoader.status === Loader.Ready
                 }
 
                 Binding {
@@ -368,6 +598,17 @@ ApplicationWindow {
                     property: "playing"
                     value: backend.videoPlaybackEnabled && backend.currentBackdropIsVideo && win.visible
                     when: videoLoader.status === Loader.Ready
+                }
+
+                Connections {
+                    target: videoLoader.item
+                    ignoreUnknownSignals: true
+                    function onFirstPassCompleted(finishedSource) {
+                        backend.markCurrentVideoCompleted(finishedSource)
+                    }
+                    function onPlaybackFailed(failedSource) {
+                        backend.markCurrentVideoPlaybackFailed(failedSource)
+                    }
                 }
 
                 // Loading placeholder while ffmpeg extracts a frame for a video backdrop.
@@ -482,13 +723,15 @@ ApplicationWindow {
                     id: prevBtn
                     objectName: "prevButton"
                     visible: backend.slideCount > 1
+                    opacity: backend.navigationLocked ? 0.3 : 1.0
+                    Behavior on opacity { NumberAnimation { duration: 150 } }
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.leftMargin: 12
                     width: 40
                     height: 40
                     radius: theme.radius
-                    color: prevMouse.containsMouse
+                    color: prevMouse.containsMouse && !backend.navigationLocked
                         ? Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 0.92)
                         : Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 0.65)
                     border.color: win.borderColor
@@ -503,6 +746,7 @@ ApplicationWindow {
                     MouseArea {
                         id: prevMouse
                         anchors.fill: parent
+                        enabled: !backend.navigationLocked
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: backend.previousSlide()
@@ -513,13 +757,15 @@ ApplicationWindow {
                     id: nextBtn
                     objectName: "nextButton"
                     visible: backend.slideCount > 1
+                    opacity: backend.navigationLocked ? 0.3 : 1.0
+                    Behavior on opacity { NumberAnimation { duration: 150 } }
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.rightMargin: 12
                     width: 40
                     height: 40
                     radius: theme.radius
-                    color: nextMouse.containsMouse
+                    color: nextMouse.containsMouse && !backend.navigationLocked
                         ? Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 0.92)
                         : Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 0.65)
                     border.color: win.borderColor
@@ -534,9 +780,30 @@ ApplicationWindow {
                     MouseArea {
                         id: nextMouse
                         anchors.fill: parent
+                        enabled: !backend.navigationLocked
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: backend.nextSlide()
+                    }
+                }
+
+                // Progress bar across the bottom of the stage during the first required playthrough.
+                Rectangle {
+                    objectName: "videoProgressBar"
+                    visible: backend.navigationLocked
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 3
+                    color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18)
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: parent.width * (win.videoItem && win.videoItem.ready ? win.videoItem.progress : 0)
+                        color: theme.accent
+                        Behavior on width { NumberAnimation { duration: 120 } }
                     }
                 }
             }
@@ -574,11 +841,13 @@ ApplicationWindow {
 
                 RowLayout {
                     visible: backend.themeCount > 1
+                    opacity: backend.navigationLocked ? 0.35 : 1.0
+                    Behavior on opacity { NumberAnimation { duration: 150 } }
                     spacing: 10
 
                     Rectangle {
                         radius: Math.min(4, theme.radius)
-                        color: prevThemeArea.containsMouse ? win.surfaceColor : "transparent"
+                        color: prevThemeArea.containsMouse && !backend.navigationLocked ? win.surfaceColor : "transparent"
                         implicitWidth: prevThemeLabel.implicitWidth + 14
                         implicitHeight: prevThemeLabel.implicitHeight + 8
 
@@ -592,6 +861,7 @@ ApplicationWindow {
                         MouseArea {
                             id: prevThemeArea
                             anchors.fill: parent
+                            enabled: !backend.navigationLocked
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: backend.previousTheme()
@@ -605,7 +875,7 @@ ApplicationWindow {
 
                     Rectangle {
                         radius: Math.min(4, theme.radius)
-                        color: nextThemeArea.containsMouse ? win.surfaceColor : "transparent"
+                        color: nextThemeArea.containsMouse && !backend.navigationLocked ? win.surfaceColor : "transparent"
                         implicitWidth: nextThemeLabel.implicitWidth + 14
                         implicitHeight: nextThemeLabel.implicitHeight + 8
 
@@ -619,6 +889,7 @@ ApplicationWindow {
                         MouseArea {
                             id: nextThemeArea
                             anchors.fill: parent
+                            enabled: !backend.navigationLocked
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: backend.nextTheme()
@@ -632,6 +903,8 @@ ApplicationWindow {
                 id: filmstrip
                 objectName: "filmstrip"
                 visible: backend.backdropCount > 0
+                opacity: backend.navigationLocked ? 0.45 : 1.0
+                Behavior on opacity { NumberAnimation { duration: 150 } }
                 Layout.fillWidth: true
                 Layout.preferredHeight: 72
                 orientation: ListView.Horizontal
@@ -694,6 +967,7 @@ ApplicationWindow {
 
                     MouseArea {
                         anchors.fill: parent
+                        enabled: !backend.navigationLocked
                         cursorShape: Qt.PointingHandCursor
                         onClicked: backend.selectSlide(modelData.slideIndex)
                     }
@@ -745,6 +1019,7 @@ ApplicationWindow {
                     { keys: "↑ / ↓", action: qsTr("Previous or next theme") },
                     { keys: "Enter", action: qsTr("Keep theme and exit") },
                     { keys: "Space", action: qsTr("Toggle live desktop preview") },
+                    { keys: "T", action: qsTr("Cycle backdrop reveal effect") },
                     { keys: "Home", action: qsTr("Jump back to starting theme") },
                     { keys: "R", action: qsTr("Reload themes") },
                     { keys: "?", action: qsTr("Show or hide the shortcuts") },

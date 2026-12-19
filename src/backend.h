@@ -33,7 +33,9 @@ class Backend : public QObject {
     Q_PROPERTY(QUrl currentBackdropUrl READ currentBackdropUrl NOTIFY currentChanged)
     Q_PROPERTY(QUrl currentBackdropVideoUrl READ currentBackdropVideoUrl NOTIFY currentChanged)
     Q_PROPERTY(bool currentBackdropIsVideo READ currentBackdropIsVideo NOTIFY currentChanged)
+    Q_PROPERTY(int currentBackdropVideoMaxLoops READ currentBackdropVideoMaxLoops NOTIFY currentChanged)
     Q_PROPERTY(bool videoPlaybackEnabled READ videoPlaybackEnabled CONSTANT)
+    Q_PROPERTY(bool navigationLocked READ navigationLocked NOTIFY navigationLockChanged)
     Q_PROPERTY(QColor previewBackground READ previewBackground NOTIFY currentChanged)
     Q_PROPERTY(QColor previewForeground READ previewForeground NOTIFY currentChanged)
     Q_PROPERTY(QColor previewAccent READ previewAccent NOTIFY currentChanged)
@@ -90,7 +92,9 @@ public:
     QUrl currentBackdropUrl() const;
     QUrl currentBackdropVideoUrl() const;
     bool currentBackdropIsVideo() const;
+    int currentBackdropVideoMaxLoops() const;
     bool videoPlaybackEnabled() const;
+    bool navigationLocked() const;
 
     QColor previewBackground() const;
     QColor previewForeground() const;
@@ -108,6 +112,8 @@ public:
     QString errorKind() const { return m_errorKind; }
     QString errorDetail() const { return m_errorDetail; }
 
+    Q_INVOKABLE void markCurrentVideoCompleted(const QUrl &source);
+    Q_INVOKABLE void markCurrentVideoPlaybackFailed(const QUrl &source);
     Q_INVOKABLE void nextSlide();
     Q_INVOKABLE void previousSlide();
     Q_INVOKABLE void nextTheme();
@@ -123,6 +129,7 @@ public:
 signals:
     void slidesChanged();
     void currentChanged();
+    void navigationLockChanged();
     void filmstripChanged();
     void livePreviewChanged();
     void busyChanged();
@@ -133,7 +140,8 @@ signals:
 private:
     struct BackdropEntry {
         QString path;
-        QString videoPath;
+        QString introPath;
+        QString loopPath;
         QString displayName;
         bool isVideo = false;
         bool fromUserBgDir = false;
@@ -173,6 +181,8 @@ private:
     void revertToInitial(bool keepAliveOnExit);
     void clearError();
 
+    QString activeVideoPathForCurrentSlide() const;
+    QString nextProxyNeededForCurrentSlide() const;
     QUrl previewUrlForBackdrop(const BackdropEntry &backdrop) const;
     QString videoThumbnailPath(const QString &videoPath) const;
     QString videoProxyPath(const QString &videoPath) const;
@@ -199,6 +209,9 @@ private:
     bool m_livePreview = true;
     bool m_exiting = false;
     bool m_liveAppliedAtLeastOnce = false;
+    bool m_currentVideoCompleted = false;
+    bool m_currentVideoFailed = false;
+    bool m_currentIntroFinished = false;
     QTimer m_applyDebounce;
 
     QString m_errorKind;

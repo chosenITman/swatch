@@ -11,9 +11,12 @@ Scroll through all of your Omarchy themes and backdrops from the keyboard, then 
 - Pressing **←** or **→** (or scrolling with the mouse wheel / clicking the filmstrip) moves smoothly through each backdrop of a theme and seamlessly into the previous or next theme, wrapping around continuously.
 - Live desktop preview updates Omarchy as you browse (`omarchy-theme-set` and `omarchy-theme-bg-set`, debounced off the UI thread so rapid arrow presses stay snappy), and **Esc** or **Q** restores your starting theme and backdrop if you cancel.
 - Press **Space** to toggle between live desktop preview and in-app preview only.
-- Plays looping video backdrops right inside the preview window — both standalone video files (`.mp4`, `.webm`, etc.) and Omarchy's companion `backgrounds/loops/<stem>.<ext>` loops paired with static `.webp` wallpapers:
+- Plays companion video backdrops right inside the preview window — standalone video files (`.mp4`, `.webm`, etc.), Omarchy's one-shot `backgrounds/intros/<stem>.<ext>` transitions, and `backgrounds/loops/<stem>.<ext>` loops paired with static `.webp` wallpapers:
+  - When a backdrop ships both an intro and a loop, Swatch plays the intro once first and then hands off seamlessly into the loop (pre-transcoding the loop proxy while the intro plays).
+  - Locks navigation until the current video finishes at least one full playthrough (with a progress bar and countdown in the badge), caps looping videos at 4 loops per backdrop/theme, and resets cleanly when moving to another theme.
   - Loads `QtMultimedia` lazily on the first video so startup stays instant.
-  - Extracts cached poster frames (`~/.cache/swatch/thumbs/`) and transcodes lightweight cached 960p H.264 preview proxies (`~/.cache/swatch/thumbs/proxies/`) in the background via `ffmpeg`, keeping 4K loops smooth and seamless even on systems without hardware video decode.
+  - Extracts cached poster frames (`~/.cache/swatch/thumbs/`) and transcodes lightweight cached 960p H.264 preview proxies (`~/.cache/swatch/thumbs/proxies/`) in the background via `ffmpeg`, keeping 4K videos smooth even on systems without hardware video decode.
+- Matches Omarchy's slanted center-wipe backdrop reveal by default, and lets you press **T** (or click the reveal pill) to cycle between **Wipe**, **Fade**, **Slide**, **Zoom**, and **Instant**.
 - Follows the Omarchy theme, Hyprland corner rounding (`theme.radius`), and display language live (includes English, Danish, and Arabic RTL translations).
 
 ## Shortcuts
@@ -24,6 +27,7 @@ Scroll through all of your Omarchy themes and backdrops from the keyboard, then 
 | `↑` / `↓` (or `PgUp` / `PgDn`) | Previous or next theme |
 | `Enter` | Keep the current theme and backdrop, then exit |
 | `Space` | Toggle live desktop preview on or off |
+| `T` | Cycle backdrop reveal effect (Wipe, Fade, Slide, Zoom, Instant) |
 | `Home` | Jump back to the starting theme and backdrop |
 | `R` | Reload themes from disk |
 | `?` | Show or hide the shortcuts overlay |
@@ -50,8 +54,3 @@ makedepends=('cmake' 'gcc' 'make')
 - `ffmpeg` extracts cached poster frames and generates cached 960p preview proxies for high-resolution looping video backdrops.
 - `qt6-multimedia` plays looping video backdrops lazily inside the preview window.
 - Once installed from a package, remove any local `~/.local` copy with `xargs rm < build/install_manifest.txt` so it doesn't shadow the packaged `.desktop` entry.
-
-## Project notes
-
-- [docs/publishing-and-next-steps.md](docs/publishing-and-next-steps.md) — Continuation checklist for verifying the post-reboot dual-GPU fix, creating a GitHub account, filing the upstream Omarchy bug report, and publishing Swatch to GitHub / `omacom/omarchy-pkgs`.
-- [docs/omarchy-dual-gpu-bug-report.md](docs/omarchy-dual-gpu-bug-report.md) — Ready-to-file upstream bug report for `omacom/omarchy` covering the hybrid Intel+NVIDIA `/dev/dri/renderD128` VA-API issue.
