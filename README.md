@@ -2,6 +2,8 @@
 
 Scroll through all of your Omarchy themes and backdrops from the keyboard, then press **Enter** to keep the one you like and exit.
 
+**Website:** [syslinktx.com/swatch](https://syslinktx.com/swatch/)
+
 ![Swatch](screenshot.png)
 
 ![Swatch all-themes grid](screenshot-grid.png)
