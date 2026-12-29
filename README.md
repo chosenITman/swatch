@@ -16,10 +16,14 @@ Scroll through all of your Omarchy themes and backdrops from the keyboard, then 
 - Press **Space** to toggle between live desktop preview and in-app preview only.
 - Plays companion video backdrops right inside the preview window — standalone video files (`.mp4`, `.webm`, etc.), Omarchy's one-shot `backgrounds/intros/<stem>.<ext>` transitions, and `backgrounds/loops/<stem>.<ext>` loops paired with static `.webp` wallpapers:
   - When a backdrop ships both an intro and a loop, Swatch plays the intro once first and then hands off seamlessly into the loop (pre-transcoding the loop proxy while the intro plays).
-  - Locks navigation until the current video finishes at least one full playthrough (with a progress bar and countdown in the badge), caps looping videos at 4 loops per backdrop/theme, and resets cleanly when moving to another theme.
+  - Starts video playback and proxy transcoding after a brief ~200ms settle delay so rapid arrow navigation stays instant and unlocked at all times, caps looping videos at 4 loops per backdrop/theme, and resets cleanly when moving to another theme.
   - Loads `QtMultimedia` lazily on the first video so startup stays instant.
   - Extracts cached poster frames (`~/.cache/swatch/thumbs/`) and transcodes lightweight cached 960p H.264 preview proxies (`~/.cache/swatch/thumbs/proxies/`) in the background via `ffmpeg`, keeping 4K videos smooth even on systems without hardware video decode.
-- Matches Omarchy's slanted center-wipe backdrop reveal by default, and lets you press **T** (or click the reveal pill) to cycle between **Wipe**, **Fade**, **Slide**, **Zoom**, and **Instant**.
+- Matches Omarchy's slanted center-wipe backdrop reveal by default; click the **Wipe ▾** dropdown to pick between **Wipe**, **Fade**, **Slide**, **Zoom**, and **Instant**, or press **T** to cycle through them from the keyboard.
+- Includes a clock-aligned backdrop rotation schedule (**Off**, **1h**, **6h**, **12h**, or **Custom** hours/minutes via **S** or the **Schedule ▾** dropdown) and a **Next boot** toggle (**B**):
+  - Backed by `systemd --user` units in `~/.config/systemd/user/`: `swatch-rotate.{service,timer}` (`OnCalendar=` clock schedule, `WantedBy=graphical-session.target`) and one-shot `swatch-rotate-boot.service` (`Before=graphical-session-pre.target`, updates the backdrop before Hyprland, `omarchy-shell`, and `owed.service` start, then removes itself).
+  - Rotation runs headlessly via `swatch --rotate-backdrop` (`--consume-boot` for the one-shot boot unit), advances sequentially within the current theme only via `omarchy-theme-bg-next` (never changing themes, and staying silent on 0- or 1-backdrop themes).
+  - Applies immediately on activation and reverts back to the starting schedule if you cancel with **Esc** / **Q**.
 - Follows the Omarchy theme, Hyprland corner rounding (`theme.radius`), and display language live (includes English, Danish, and Arabic RTL translations).
 
 ## Shortcuts
@@ -31,11 +35,13 @@ Scroll through all of your Omarchy themes and backdrops from the keyboard, then 
 | `G` | Show or hide the all-themes thumbnail grid |
 | `Enter` | Keep the current theme and backdrop, then exit |
 | `Space` | Toggle live desktop preview on or off |
-| `T` | Cycle backdrop reveal effect (Wipe, Fade, Slide, Zoom, Instant) |
+| `T` | Cycle backdrop reveal effect (or click `Wipe ▾` to pick directly) |
+| `S` | Open backdrop schedule dropdown (Off, 1h, 6h, 12h, Custom) |
+| `B` | Toggle advancing to the next backdrop on next boot |
 | `Home` | Jump back to the starting theme and backdrop |
 | `R` | Reload themes from disk |
 | `?` | Show or hide the shortcuts overlay |
-| `Esc` / `Q` | Cancel, restore previous theme if changed, and exit |
+| `Esc` / `Q` | Cancel, restore previous theme and schedule if changed, and exit |
 
 ## Building and testing
 

@@ -16,6 +16,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include "backdropscheduler.h"
 #include "backend.h"
 #include "theme.h"
 #include "themeapplier.h"
@@ -202,6 +203,34 @@ private:
     QString m_bg;
 };
 
+class FakeScheduler : public BackdropScheduler {
+public:
+    struct Call {
+        ScheduleState state;
+        bool keepAliveOnExit = false;
+    };
+
+    explicit FakeScheduler(ScheduleState initial = {}) : m_state(initial) {}
+
+    QList<Call> calls;
+
+    ScheduleState readInitialState() override { return m_state; }
+
+    void apply(const ScheduleState &state, bool keepAliveOnExit) override {
+        ScheduleState normalized = state;
+        normalized.intervalMinutes = normalizeIntervalMinutes(state.intervalMinutes);
+        calls.append(Call{normalized, keepAliveOnExit});
+        m_state = normalized;
+        emit applied(m_state);
+    }
+
+    bool isBusy() const override { return false; }
+    ScheduleState appliedState() const override { return m_state; }
+
+private:
+    ScheduleState m_state;
+};
+
 Backend::Config makeSampleFixture(QTemporaryDir &dir) {
     Backend::Config cfg;
     cfg.userThemesDir = dir.filePath("user-themes");
@@ -211,6 +240,7 @@ Backend::Config makeSampleFixture(QTemporaryDir &dir) {
     cfg.thumbnailCacheDir = dir.filePath("thumbs");
     cfg.liveDebounceMs = 0;
     cfg.backdropDebounceMs = 0;
+    cfg.videoStartDebounceMs = 0;
 
     // Stock theme: alpha (2 backdrops)
     write(cfg.stockThemesDir + "/alpha/colors.toml",
@@ -417,12 +447,12 @@ private slots:
         QVERIFY(applier->calls.last().backgroundPath.endsWith("/backgrounds/01-forest.png"));
     }
 
-    void companionIntroVideoChainsIntoLoopAndUnlocks() {
+    void companionIntroVideoChainsIntoLoop() {
         QTemporaryDir dir;
         Backend::Config cfg = makeSampleFixture(dir);
         const QString introPath = cfg.stockThemesDir + "/alpha/backgrounds/intros/01-dawn.mp4";
         write(introPath, "fake-intro");
-        // When both intro and loop exist, play intro once (unlocking on completion), then chain into the 4-loop video.
+        // When both intro and loop exist, play intro once, then chain into the 4-loop video.
         const QString loopPath = cfg.stockThemesDir + "/beta-night/backgrounds/loops/01-forest.mp4";
         const QString betaIntroPath = cfg.stockThemesDir + "/beta-night/backgrounds/intros/01-forest.mp4";
         write(loopPath, "fake-loop");
@@ -434,11 +464,9 @@ private slots:
         QCOMPARE(backend.currentThemeSlug(), QString("beta-night"));
         QCOMPARE(backend.currentBackdropVideoUrl(), QUrl::fromLocalFile(betaIntroPath));
         QCOMPARE(backend.currentBackdropVideoMaxLoops(), 1);
-        QVERIFY(backend.navigationLocked());
 
-        // Completing the intro unlocks navigation and hands off to the companion loop video.
+        // Completing the intro hands off cleanly to the companion loop video.
         backend.markCurrentVideoCompleted(QUrl::fromLocalFile(betaIntroPath));
-        QVERIFY(!backend.navigationLocked());
         QCOMPARE(backend.currentBackdropVideoUrl(), QUrl::fromLocalFile(loopPath));
         QCOMPARE(backend.currentBackdropVideoMaxLoops(), 4);
 
@@ -448,9 +476,7 @@ private slots:
         QVERIFY(backend.currentBackdropIsVideo());
         QCOMPARE(backend.currentBackdropVideoUrl(), QUrl::fromLocalFile(introPath));
         QCOMPARE(backend.currentBackdropVideoMaxLoops(), 1);
-        QVERIFY(backend.navigationLocked());
         backend.markCurrentVideoCompleted(QUrl::fromLocalFile(introPath));
-        QVERIFY(!backend.navigationLocked());
         QCOMPARE(backend.currentBackdropVideoUrl(), QUrl::fromLocalFile(introPath));
     }
 
@@ -521,53 +547,41 @@ private slots:
         obj->setProperty("playing", false);
     }
 
-    void videoLocksNavigationUntilFirstPassCompletesOrFails() {
+    void videoNeverLocksNavigationAndDebouncesStart() {
         QTemporaryDir dir;
         Backend::Config cfg = makeSampleFixture(dir);
         const QString loopPath = cfg.stockThemesDir + "/beta-night/backgrounds/loops/01-forest.mp4";
         write(loopPath, "fake-loop");
         cfg.ffmpegCmd.clear();
         cfg.forceVideoPlayback = true;
+        cfg.videoStartDebounceMs = 120;
 
         Backend backend(cfg, std::make_unique<FakeApplier>());
         const int videoSlide = backend.currentSlideIndex();
         QVERIFY(backend.currentBackdropIsVideo());
-        QVERIFY(backend.navigationLocked());
+        // Video waits for the settle debounce before starting so rapid flips
+        // never spin up playback or proxy encodes on skipped themes.
+        QVERIFY(backend.currentBackdropVideoUrl().isEmpty());
 
-        // Every navigation action is blocked until the video finishes its first pass.
-        backend.nextSlide();
-        QCOMPARE(backend.currentSlideIndex(), videoSlide);
-        backend.previousSlide();
-        QCOMPARE(backend.currentSlideIndex(), videoSlide);
-        backend.nextTheme();
-        QCOMPARE(backend.currentSlideIndex(), videoSlide);
-        backend.previousTheme();
-        QCOMPARE(backend.currentSlideIndex(), videoSlide);
-        backend.selectSlide(0);
-        QCOMPARE(backend.currentSlideIndex(), videoSlide);
-
-        // Stale completion for another URL does not unlock.
-        backend.markCurrentVideoCompleted(QUrl::fromLocalFile("/tmp/other.mp4"));
-        QVERIFY(backend.navigationLocked());
-
-        // Completing the current video unlocks navigation.
-        QSignalSpy lockSpy(&backend, &Backend::navigationLockChanged);
-        backend.markCurrentVideoCompleted(backend.currentBackdropVideoUrl());
-        QVERIFY(!backend.navigationLocked());
-        QCOMPARE(lockSpy.count(), 1);
-
+        // Navigation works immediately before the video even starts.
         backend.nextSlide();
         QCOMPARE(backend.currentThemeSlug(), QString("minimal-slate"));
-        QVERIFY(!backend.navigationLocked());
-
-        // Returning to the video locks again; playback failure also unlocks so the user is never trapped.
         backend.previousSlide();
         QCOMPARE(backend.currentSlideIndex(), videoSlide);
-        QVERIFY(backend.navigationLocked());
-        backend.markCurrentVideoPlaybackFailed(backend.currentBackdropVideoUrl());
-        QVERIFY(!backend.navigationLocked());
+        QVERIFY(backend.currentBackdropVideoUrl().isEmpty());
+
+        // Pausing past the debounce starts video playback.
+        QTRY_COMPARE_WITH_TIMEOUT(backend.currentBackdropVideoUrl(), QUrl::fromLocalFile(loopPath), 1000);
+
+        // Navigation still works immediately mid-playback and stops the active video URL.
         backend.nextTheme();
         QCOMPARE(backend.currentThemeSlug(), QString("minimal-slate"));
+        QVERIFY(backend.currentBackdropVideoUrl().isEmpty());
+
+        backend.selectSlide(videoSlide);
+        QCOMPARE(backend.currentSlideIndex(), videoSlide);
+        QVERIFY(backend.currentBackdropVideoUrl().isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(backend.currentBackdropVideoUrl(), QUrl::fromLocalFile(loopPath), 1000);
     }
 
     void backdropVideoEmitsFirstPassCompletedAndKeepsLooping() {
@@ -797,6 +811,173 @@ private slots:
         QVERIFY(allCalls[2].endsWith("/theme/backgrounds/01.png"));
     }
 
+    void calendarExpressionsUseWallClockAndRoundTrip() {
+        QCOMPARE(BackdropScheduler::calendarExpressionForMinutes(0), QString());
+        QCOMPARE(BackdropScheduler::calendarExpressionForMinutes(15), QString("*-*-* *:00/15:00"));
+        QCOMPARE(BackdropScheduler::calendarExpressionForMinutes(60), QString("*-*-* 00/1:00:00"));
+        QCOMPARE(BackdropScheduler::calendarExpressionForMinutes(360), QString("*-*-* 00/6:00:00"));
+        QCOMPARE(BackdropScheduler::calendarExpressionForMinutes(720), QString("*-*-* 00/12:00:00"));
+        QCOMPARE(BackdropScheduler::calendarExpressionForMinutes(1440), QString("*-*-* 00:00:00"));
+
+        QCOMPARE(BackdropScheduler::parseCalendarExpression("hourly"), 60);
+        QCOMPARE(BackdropScheduler::parseCalendarExpression("daily"), 1440);
+        QCOMPARE(BackdropScheduler::parseCalendarExpression("*-*-* *:00/15:00"), 15);
+        QCOMPARE(BackdropScheduler::parseCalendarExpression("*-*-* 00/1:00:00"), 60);
+        QCOMPARE(BackdropScheduler::parseCalendarExpression("*-*-* 00/6:00:00"), 360);
+        QCOMPARE(BackdropScheduler::parseCalendarExpression("*-*-* 00/12:00:00"), 720);
+        QCOMPARE(BackdropScheduler::parseCalendarExpression("*-*-* 00:00:00"), 1440);
+        QCOMPARE(BackdropScheduler::parseCalendarExpression("invalid"), 0);
+    }
+
+    void systemdSchedulerManagesClockTimerAndNextBootUnits() {
+        QTemporaryDir dir;
+        const QString userDir = dir.filePath("systemd-user");
+        const QString logPath = dir.filePath("systemctl.log");
+        const QString fakeSystemctl = dir.filePath("systemctl");
+
+        write(fakeSystemctl,
+              "#!/bin/bash\n"
+              "echo \"$*\" >> '" + logPath.toUtf8() + "'\n"
+              "userdir='" + userDir.toUtf8() + "'\n"
+              "if [[ $2 == enable ]]; then\n"
+              "  unit=\"${@: -1}\"\n"
+              "  target=$(sed -n 's/^WantedBy=//p' \"$userdir/$unit\" | head -n1)\n"
+              "  wants=\"$userdir/${target}.wants\"\n"
+              "  mkdir -p \"$wants\"\n"
+              "  ln -nsf \"$userdir/$unit\" \"$wants/$unit\"\n"
+              "elif [[ $2 == disable ]]; then\n"
+              "  unit=\"${@: -1}\"\n"
+              "  rm -f \"$userdir/graphical-session.target.wants/$unit\" \"$userdir/graphical-session-pre.target.wants/$unit\"\n"
+              "fi\n");
+        QFile::setPermissions(fakeSystemctl, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+        SystemdBackdropScheduler scheduler(userDir, fakeSystemctl, "/usr/bin/swatch");
+        QCOMPARE(scheduler.readInitialState(), (ScheduleState{0, false}));
+
+        // Enable 6h clock schedule.
+        QSignalSpy appliedSpy(&scheduler, &BackdropScheduler::applied);
+        scheduler.apply(ScheduleState{360, false}, false);
+        QTRY_COMPARE(appliedSpy.count(), 1);
+
+        const QString timerText = readText(userDir + "/swatch-rotate.timer");
+        QVERIFY(timerText.contains("OnCalendar=*-*-* 00/6:00:00"));
+        QVERIFY(timerText.contains("WantedBy=graphical-session.target"));
+        QVERIFY(!timerText.contains("OnUnitActiveSec"));
+        QVERIFY(!timerText.contains("OnBootSec"));
+        QVERIFY(!timerText.contains("Persistent="));
+
+        const QString serviceText = readText(userDir + "/swatch-rotate.service");
+        QVERIFY(serviceText.contains("ConditionEnvironment=OMARCHY_PATH"));
+        QVERIFY(serviceText.contains("ConditionEnvironment=WAYLAND_DISPLAY"));
+        QVERIFY(serviceText.contains("ExecStart=/usr/bin/swatch --rotate-backdrop"));
+
+        // Enable next-boot rotation without --now so it waits until next boot.
+        scheduler.apply(ScheduleState{360, true}, false);
+        QTRY_COMPARE(appliedSpy.count(), 2);
+
+        const QString bootText = readText(userDir + "/swatch-rotate-boot.service");
+        QVERIFY(bootText.contains("Before=graphical-session-pre.target"));
+        QVERIFY(bootText.contains("WantedBy=graphical-session-pre.target"));
+        QVERIFY(bootText.contains("Environment=PATH=%h/.local/bin:/usr/share/omarchy/bin:/usr/local/bin:/usr/bin"));
+        QVERIFY(bootText.contains("ExecStart=/usr/bin/swatch --rotate-backdrop --consume-boot"));
+        const QStringList cmds = readText(logPath).split('\n', Qt::SkipEmptyParts);
+        QVERIFY(cmds.contains("--user enable swatch-rotate-boot.service"));
+        QVERIFY(!cmds.contains("--user enable --now swatch-rotate-boot.service"));
+
+        // Fresh scheduler reads back both active units without running systemctl.
+        SystemdBackdropScheduler reader(userDir, fakeSystemctl, "/usr/bin/swatch");
+        QCOMPARE(reader.readInitialState(), (ScheduleState{360, true}));
+
+        // Disabling both removes the units and disables them via systemctl.
+        scheduler.apply(ScheduleState{0, false}, false);
+        QTRY_COMPARE(appliedSpy.count(), 3);
+        QVERIFY(!QFileInfo::exists(userDir + "/swatch-rotate.timer"));
+        QVERIFY(!QFileInfo::exists(userDir + "/swatch-rotate.service"));
+        QVERIFY(!QFileInfo::exists(userDir + "/swatch-rotate-boot.service"));
+        QCOMPARE(reader.readInitialState(), (ScheduleState{0, false}));
+    }
+
+    void rotateBackdropStaysWithinCurrentThemeAndConsumesBootUnit() {
+        QTemporaryDir dir;
+        const QString logPath = dir.filePath("bg-next.log");
+        const QString fakeBgNext = dir.filePath("omarchy-theme-bg-next");
+        write(fakeBgNext, "#!/bin/bash\necho next >> '" + logPath.toUtf8() + "'\n");
+        QFile::setPermissions(fakeBgNext, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+        const QString fakeSystemctl = dir.filePath("systemctl");
+        write(fakeSystemctl, "#!/bin/bash\nexit 0\n");
+        QFile::setPermissions(fakeSystemctl, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+        BackdropScheduler::RotateConfig cfg;
+        cfg.currentStateDir = dir.filePath("current");
+        cfg.userBackgroundsDir = dir.filePath("user-bgs");
+        cfg.bgNextCmd = fakeBgNext;
+        cfg.systemdUserDir = dir.filePath("systemd-user");
+        cfg.systemctlCmd = fakeSystemctl;
+
+        write(cfg.currentStateDir + "/theme.name", "solo\n");
+
+        // Zero backdrops: quiet no-op, never invokes omarchy-theme-bg-next.
+        QVERIFY(BackdropScheduler::rotateCurrentThemeBackdrop(cfg, false));
+        QCOMPARE(lines(logPath), 0);
+
+        // Single backdrop: still quiet no-op.
+        writePng(cfg.currentStateDir + "/theme/backgrounds/01.png", QColor("#112233"));
+        QVERIFY(BackdropScheduler::rotateCurrentThemeBackdrop(cfg, false));
+        QCOMPARE(lines(logPath), 0);
+
+        // Two backdrops in the current theme: invokes omarchy-theme-bg-next once
+        // and consumes the one-shot boot unit when requested.
+        writePng(cfg.userBackgroundsDir + "/solo/02.png", QColor("#445566"));
+        const QString bootUnit = cfg.systemdUserDir + "/swatch-rotate-boot.service";
+        const QString bootLink = cfg.systemdUserDir + "/graphical-session-pre.target.wants/swatch-rotate-boot.service";
+        write(bootUnit, "[Unit]\nDescription=test\n");
+        QDir().mkpath(QFileInfo(bootLink).absolutePath());
+        QFile::link(bootUnit, bootLink);
+
+        QVERIFY(BackdropScheduler::rotateCurrentThemeBackdrop(cfg, true));
+        QCOMPARE(lines(logPath), 1);
+        QVERIFY(!QFileInfo::exists(bootUnit));
+        QVERIFY(!QFileInfo(bootLink).isSymLink());
+    }
+
+    void scheduleAppliesImmediatelyAndRevertsOnCancel() {
+        QTemporaryDir dir;
+        Backend::Config cfg = makeSampleFixture(dir);
+        cfg.livePreviewDefault = false;
+        auto schedulerOwned = std::make_unique<FakeScheduler>(ScheduleState{60, false});
+        FakeScheduler *scheduler = schedulerOwned.get();
+        Backend backend(cfg, std::make_unique<FakeApplier>(), std::move(schedulerOwned));
+
+        QCOMPARE(backend.rotationIntervalMinutes(), 60);
+        QVERIFY(!backend.isCustomRotationInterval());
+        QVERIFY(!backend.rotateOnNextBoot());
+        QCOMPARE(scheduler->calls.size(), 0);
+
+        // Selecting a schedule applies immediately even when livePreview is off.
+        backend.setRotationIntervalMinutes(180);
+        QCOMPARE(backend.rotationIntervalMinutes(), 180);
+        QVERIFY(backend.isCustomRotationInterval());
+        QCOMPARE(scheduler->calls.size(), 1);
+        QCOMPARE(scheduler->calls.last().state, (ScheduleState{180, false}));
+        QVERIFY(!scheduler->calls.last().keepAliveOnExit);
+
+        // Toggling next-boot applies immediately too.
+        backend.toggleRotateOnNextBoot();
+        QVERIFY(backend.rotateOnNextBoot());
+        QCOMPARE(scheduler->calls.size(), 2);
+        QCOMPARE(scheduler->calls.last().state, (ScheduleState{180, true}));
+        QVERIFY(backend.hasChanges());
+
+        // Cancelling reverts both the clock schedule and next-boot toggle.
+        backend.cancelAndExit();
+        QCOMPARE(backend.rotationIntervalMinutes(), 60);
+        QVERIFY(!backend.rotateOnNextBoot());
+        QCOMPARE(scheduler->calls.size(), 3);
+        QCOMPARE(scheduler->calls.last().state, (ScheduleState{60, false}));
+        QVERIFY(scheduler->calls.last().keepAliveOnExit);
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());
@@ -1008,7 +1189,9 @@ private slots:
         Backend::Config cfg = makeSampleFixture(dir);
         auto applierOwned = std::make_unique<FakeApplier>();
         FakeApplier *applier = applierOwned.get();
-        Backend backend(cfg, std::move(applierOwned));
+        auto schedulerOwned = std::make_unique<FakeScheduler>();
+        FakeScheduler *scheduler = schedulerOwned.get();
+        Backend backend(cfg, std::move(applierOwned), std::move(schedulerOwned));
 
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -1067,12 +1250,76 @@ private slots:
         QTest::keyClick(window, Qt::Key_T);
         QCOMPARE(revealLabel->property("text").toString(), QString("Wipe"));
 
+        // Clicking the reveal pill opens the 5-option dropdown; Down + Return picks Fade.
+        auto *revealToggle = item(window->contentItem(), "revealToggle");
+        auto *revealMenu = window->findChild<QObject *>("revealMenu");
+        QVERIFY(revealToggle);
+        QVERIFY(revealMenu);
+        const QPoint revealCenter = revealToggle->mapToScene(QPointF(revealToggle->width() / 2.0, revealToggle->height() / 2.0)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, revealCenter);
+        QTRY_VERIFY(revealMenu->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!revealMenu->property("visible").toBool());
+        QCOMPARE(revealLabel->property("text").toString(), QString("Fade"));
+
+        // Clicking again and pressing Escape closes the dropdown without quitting.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, revealCenter);
+        QTRY_VERIFY(revealMenu->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!revealMenu->property("visible").toBool());
+        QVERIFY(window->isVisible());
+
         // Space toggles Live preview pill text.
         auto *liveLabel = item(window->contentItem(), "liveLabel");
         QVERIFY(liveLabel);
         QCOMPARE(liveLabel->property("text").toString(), QString("Live"));
         QTest::keyClick(window, Qt::Key_Space);
         QCOMPARE(liveLabel->property("text").toString(), QString("Preview only"));
+
+        // S opens the schedule dropdown; Down + Return picks 1h immediately.
+        auto *scheduleMenu = window->findChild<QObject *>("scheduleMenu");
+        auto *scheduleLabel = item(window->contentItem(), "scheduleLabel");
+        QVERIFY(scheduleMenu);
+        QVERIFY(scheduleLabel);
+        QCOMPARE(scheduleLabel->property("text").toString(), QString("Schedule: Off"));
+        QTest::keyClick(window, Qt::Key_S);
+        QTRY_VERIFY(scheduleMenu->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!scheduleMenu->property("visible").toBool());
+        QCOMPARE(backend.rotationIntervalMinutes(), 60);
+        QCOMPARE(scheduleLabel->property("text").toString(), QString("Every 1h"));
+        QCOMPARE(scheduler->calls.last().state.intervalMinutes, 60);
+
+        // S + Down x3 selects Custom…, opens customSchedulePopup, typing 3 + Return sets 3h.
+        auto *customPopup = window->findChild<QObject *>("customSchedulePopup");
+        QVERIFY(customPopup);
+        QTest::keyClick(window, Qt::Key_S);
+        QTRY_VERIFY(scheduleMenu->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Down); // 6h
+        QTest::keyClick(window, Qt::Key_Down); // 12h
+        QTest::keyClick(window, Qt::Key_Down); // Custom…
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(customPopup->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_3);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!customPopup->property("visible").toBool());
+        QCOMPARE(backend.rotationIntervalMinutes(), 180);
+        QCOMPARE(scheduleLabel->property("text").toString(), QString("Every 3h"));
+
+        // B toggles Next boot immediately.
+        QVERIFY(!backend.rotateOnNextBoot());
+        QTest::keyClick(window, Qt::Key_B);
+        QVERIFY(backend.rotateOnNextBoot());
+        QCOMPARE(scheduler->calls.last().state, (ScheduleState{180, true}));
+
+        // Escape inside the schedule dropdown closes it without quitting Swatch.
+        QTest::keyClick(window, Qt::Key_S);
+        QTRY_VERIFY(scheduleMenu->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!scheduleMenu->property("visible").toBool());
+        QVERIFY(window->isVisible());
 
         // Keep button caption reads on the accent: black on fallback yellow.
         auto *keepButton = item(window->contentItem(), "keepButton");

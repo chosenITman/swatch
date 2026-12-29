@@ -30,19 +30,23 @@ ApplicationWindow {
     // backdrop (deferred past first frame so the window always opens instantly),
     // then keep it warm so switching between videos stays smooth.
     property bool everShownVideo: false
-    readonly property var videoItem: videoLoader.status === Loader.Ready ? videoLoader.item : null
     readonly property var revealModes: ["wipe", "fade", "slide", "zoom", "instant"]
     property int revealModeIndex: 0
     readonly property string revealMode: revealModes[revealModeIndex]
     property int lastSlideIndex: -1
     property bool themeGridOpen: false
+    property int scheduleMenuIndex: 0
+    property int revealMenuIndex: 0
+    property bool customUnitHours: true
+    readonly property bool modalOverlayOpen: help.opened || scheduleMenu.opened || customSchedulePopup.opened || revealMenu.opened
+    readonly property var schedulePresets: [0, 60, 360, 720, -1]
 
     function toggleThemeGrid() {
         if (themeGridOpen) {
             themeGridOpen = false
             return
         }
-        if (backend.themeCount <= 0 || backend.navigationLocked)
+        if (backend.themeCount <= 0)
             return
         backend.ensureThemeGridThumbnails()
         themeGrid.currentIndex = Math.max(0, backend.currentThemeIndex)
@@ -67,16 +71,39 @@ ApplicationWindow {
         revealModeIndex = (revealModeIndex + 1) % revealModes.length
     }
 
-    function revealModeLabel() {
-        if (revealMode === "fade")
+    function revealModeLabelFor(mode) {
+        if (mode === "fade")
             return qsTr("Fade")
-        if (revealMode === "slide")
+        if (mode === "slide")
             return qsTr("Slide")
-        if (revealMode === "zoom")
+        if (mode === "zoom")
             return qsTr("Zoom")
-        if (revealMode === "instant")
+        if (mode === "instant")
             return qsTr("Instant")
         return qsTr("Wipe")
+    }
+
+    function revealModeLabel() {
+        return revealModeLabelFor(revealMode)
+    }
+
+    function openRevealMenu() {
+        if (revealMenu.opened) {
+            revealMenu.close()
+            return
+        }
+        revealMenuIndex = revealModeIndex
+        const pos = revealToggle.mapToItem(win.contentItem, 0, revealToggle.height + 6)
+        const menuW = Math.max(revealMenu.implicitWidth, 160)
+        const desiredX = win.rightToLeft ? (pos.x + revealToggle.width - menuW) : pos.x
+        revealMenu.x = Math.max(12, Math.min(desiredX, win.width - menuW - 12))
+        revealMenu.y = Math.min(pos.y, win.height - revealMenu.implicitHeight - 12)
+        revealMenu.open()
+    }
+
+    function selectRevealMode(index) {
+        revealModeIndex = index
+        revealMenu.close()
     }
 
     Timer {
@@ -84,13 +111,13 @@ ApplicationWindow {
         interval: 60
         repeat: false
         onTriggered: {
-            if (backend.videoPlaybackEnabled && backend.currentBackdropIsVideo)
+            if (backend.videoPlaybackEnabled && backend.currentBackdropVideoUrl.toString() !== "")
                 win.everShownVideo = true
         }
     }
 
     function maybeActivateVideo() {
-        if (!win.everShownVideo && backend.videoPlaybackEnabled && backend.currentBackdropIsVideo)
+        if (!win.everShownVideo && backend.videoPlaybackEnabled && backend.currentBackdropVideoUrl.toString() !== "")
             videoLoadTimer.start()
     }
 
@@ -129,37 +156,138 @@ ApplicationWindow {
         return Number(n).toLocaleString(Qt.locale(), 'f', 0)
     }
 
+    function scheduleButtonText() {
+        const mins = backend.rotationIntervalMinutes
+        if (mins <= 0)
+            return qsTr("Schedule: Off")
+        if (mins >= 60 && mins % 60 === 0)
+            return qsTr("Every %1h").arg(win.formatCount(mins / 60))
+        return qsTr("Every %1m").arg(win.formatCount(mins))
+    }
+
+    function intervalLabel(mins) {
+        if (mins <= 0)
+            return qsTr("Off")
+        if (mins >= 60 && mins % 60 === 0)
+            return qsTr("Every %1h").arg(win.formatCount(mins / 60))
+        return qsTr("Every %1m").arg(win.formatCount(mins))
+    }
+
+    function clockTimesPreview(mins) {
+        if (mins <= 0)
+            return ""
+        const pad2 = function(n) { return n < 10 ? "0" + n : "" + n }
+        let times = []
+        if (mins < 60) {
+            for (let m = 0; m < 60; m += mins)
+                times.push(":" + pad2(m))
+        } else {
+            const hStep = Math.round(mins / 60)
+            if (hStep >= 24)
+                return "00:00"
+            for (let h = 0; h < 24; h += hStep)
+                times.push(pad2(h) + ":00")
+        }
+        if (times.length > 4)
+            return times.slice(0, 4).join(", ") + ", …"
+        return times.join(", ")
+    }
+
+    function parsedCustomMinutes() {
+        const raw = customIntervalInput.text.trim()
+        if (!/^\d+$/.test(raw))
+            return 0
+        const value = parseInt(raw, 10)
+        if (customUnitHours)
+            return (value >= 1 && value <= 24) ? value * 60 : 0
+        return (value >= 1 && value <= 59) ? value : 0
+    }
+
+    function openScheduleMenu() {
+        if (scheduleMenu.opened) {
+            scheduleMenu.close()
+            return
+        }
+        const cur = backend.rotationIntervalMinutes
+        const idx = schedulePresets.indexOf(cur)
+        scheduleMenuIndex = idx >= 0 ? idx : (cur > 0 ? schedulePresets.length - 1 : 0)
+        const pos = scheduleToggle.mapToItem(win.contentItem, 0, scheduleToggle.height + 6)
+        const menuW = Math.max(scheduleMenu.implicitWidth, 260)
+        const desiredX = win.rightToLeft ? (pos.x + scheduleToggle.width - menuW) : pos.x
+        scheduleMenu.x = Math.max(12, Math.min(desiredX, win.width - menuW - 12))
+        scheduleMenu.y = Math.min(pos.y, win.height - scheduleMenu.implicitHeight - 12)
+        scheduleMenu.open()
+    }
+
+    function openCustomSchedulePopup() {
+        const cur = backend.rotationIntervalMinutes
+        if (cur > 0 && cur < 60) {
+            customUnitHours = false
+            customIntervalInput.text = String(cur)
+        } else if (cur >= 60 && cur % 60 === 0) {
+            customUnitHours = true
+            customIntervalInput.text = String(cur / 60)
+        } else {
+            customUnitHours = true
+            customIntervalInput.text = "2"
+        }
+        customSchedulePopup.open()
+        customIntervalInput.forceActiveFocus()
+        customIntervalInput.selectAll()
+    }
+
+    function activateScheduleOption(optionMinutes) {
+        scheduleMenu.close()
+        if (optionMinutes < 0) {
+            openCustomSchedulePopup()
+            return
+        }
+        backend.setRotationIntervalMinutes(optionMinutes)
+    }
+
+    function applyCustomSchedule() {
+        const mins = parsedCustomMinutes()
+        if (mins <= 0)
+            return
+        backend.setRotationIntervalMinutes(mins)
+        customSchedulePopup.close()
+    }
+
     function errorText() {
         if (backend.errorKind === "themeSet")
             return qsTr("Could not apply theme: %1").arg(backend.errorDetail)
         if (backend.errorKind === "bgSet")
             return qsTr("Could not set backdrop: %1").arg(backend.errorDetail)
+        if (backend.errorKind === "schedule")
+            return qsTr("Could not update schedule: %1").arg(backend.errorDetail)
         return ""
     }
 
-    Shortcut { sequence: "Right"; enabled: !help.opened && !win.themeGridOpen && !backend.navigationLocked; onActivated: backend.nextSlide() }
-    Shortcut { sequence: "Left"; enabled: !help.opened && !win.themeGridOpen && !backend.navigationLocked; onActivated: backend.previousSlide() }
-    Shortcut { sequence: "Up"; enabled: !help.opened && !win.themeGridOpen && !backend.navigationLocked; onActivated: backend.nextTheme() }
-    Shortcut { sequence: "Down"; enabled: !help.opened && !win.themeGridOpen && !backend.navigationLocked; onActivated: backend.previousTheme() }
-    Shortcut { sequence: "PgUp"; enabled: !help.opened && !win.themeGridOpen && !backend.navigationLocked; onActivated: backend.nextTheme() }
-    Shortcut { sequence: "PgDown"; enabled: !help.opened && !win.themeGridOpen && !backend.navigationLocked; onActivated: backend.previousTheme() }
-    Shortcut { sequence: "Right"; enabled: !help.opened && win.themeGridOpen; onActivated: win.moveThemeGrid(win.rightToLeft ? -1 : 1) }
-    Shortcut { sequence: "Left"; enabled: !help.opened && win.themeGridOpen; onActivated: win.moveThemeGrid(win.rightToLeft ? 1 : -1) }
-    Shortcut { sequence: "Down"; enabled: !help.opened && win.themeGridOpen; onActivated: win.moveThemeGrid(themeGrid.columns) }
-    Shortcut { sequence: "Up"; enabled: !help.opened && win.themeGridOpen; onActivated: win.moveThemeGrid(-themeGrid.columns) }
-    Shortcut { sequence: "Return"; enabled: !help.opened && win.themeGridOpen && themeGrid.count > 0; onActivated: win.pickThemeFromGrid(themeGrid.currentIndex) }
-    Shortcut { sequence: "Enter"; enabled: !help.opened && win.themeGridOpen && themeGrid.count > 0; onActivated: win.pickThemeFromGrid(themeGrid.currentIndex) }
-    Shortcut { sequence: "Return"; enabled: !help.opened && !win.themeGridOpen && backend.hasSlides; onActivated: backend.keepAndExit() }
-    Shortcut { sequence: "Enter"; enabled: !help.opened && !win.themeGridOpen && backend.hasSlides; onActivated: backend.keepAndExit() }
-    Shortcut { sequence: "G"; enabled: !help.opened && backend.themeCount > 0 && (win.themeGridOpen || !backend.navigationLocked); onActivated: win.toggleThemeGrid() }
-    Shortcut { sequence: "Space"; enabled: !help.opened; onActivated: backend.toggleLivePreview() }
-    Shortcut { sequence: "T"; enabled: !help.opened && !win.themeGridOpen; onActivated: win.cycleRevealMode() }
-    Shortcut { sequence: "Home"; enabled: !help.opened && !win.themeGridOpen && !backend.navigationLocked; onActivated: backend.goToInitial() }
-    Shortcut { sequence: "R"; enabled: !help.opened; onActivated: backend.reload() }
-    Shortcut { sequence: "?"; onActivated: help.opened ? help.close() : help.open() }
-    Shortcut { sequence: "Escape"; enabled: !help.opened && win.themeGridOpen; onActivated: win.themeGridOpen = false }
-    Shortcut { sequence: "Escape"; enabled: !help.opened && !win.themeGridOpen; onActivated: backend.cancelAndExit() }
-    Shortcut { sequence: "Q"; enabled: !help.opened; onActivated: backend.cancelAndExit() }
+    Shortcut { sequence: "Right"; enabled: !win.modalOverlayOpen && !win.themeGridOpen; onActivated: backend.nextSlide() }
+    Shortcut { sequence: "Left"; enabled: !win.modalOverlayOpen && !win.themeGridOpen; onActivated: backend.previousSlide() }
+    Shortcut { sequence: "Up"; enabled: !win.modalOverlayOpen && !win.themeGridOpen; onActivated: backend.nextTheme() }
+    Shortcut { sequence: "Down"; enabled: !win.modalOverlayOpen && !win.themeGridOpen; onActivated: backend.previousTheme() }
+    Shortcut { sequence: "PgUp"; enabled: !win.modalOverlayOpen && !win.themeGridOpen; onActivated: backend.nextTheme() }
+    Shortcut { sequence: "PgDown"; enabled: !win.modalOverlayOpen && !win.themeGridOpen; onActivated: backend.previousTheme() }
+    Shortcut { sequence: "Right"; enabled: !win.modalOverlayOpen && win.themeGridOpen; onActivated: win.moveThemeGrid(win.rightToLeft ? -1 : 1) }
+    Shortcut { sequence: "Left"; enabled: !win.modalOverlayOpen && win.themeGridOpen; onActivated: win.moveThemeGrid(win.rightToLeft ? 1 : -1) }
+    Shortcut { sequence: "Down"; enabled: !win.modalOverlayOpen && win.themeGridOpen; onActivated: win.moveThemeGrid(themeGrid.columns) }
+    Shortcut { sequence: "Up"; enabled: !win.modalOverlayOpen && win.themeGridOpen; onActivated: win.moveThemeGrid(-themeGrid.columns) }
+    Shortcut { sequence: "Return"; enabled: !win.modalOverlayOpen && win.themeGridOpen && themeGrid.count > 0; onActivated: win.pickThemeFromGrid(themeGrid.currentIndex) }
+    Shortcut { sequence: "Enter"; enabled: !win.modalOverlayOpen && win.themeGridOpen && themeGrid.count > 0; onActivated: win.pickThemeFromGrid(themeGrid.currentIndex) }
+    Shortcut { sequence: "Return"; enabled: !win.modalOverlayOpen && !win.themeGridOpen && backend.hasSlides; onActivated: backend.keepAndExit() }
+    Shortcut { sequence: "Enter"; enabled: !win.modalOverlayOpen && !win.themeGridOpen && backend.hasSlides; onActivated: backend.keepAndExit() }
+    Shortcut { sequence: "G"; enabled: !win.modalOverlayOpen && backend.themeCount > 0; onActivated: win.toggleThemeGrid() }
+    Shortcut { sequence: "Space"; enabled: !win.modalOverlayOpen; onActivated: backend.toggleLivePreview() }
+    Shortcut { sequence: "T"; enabled: !win.modalOverlayOpen && !win.themeGridOpen; onActivated: win.cycleRevealMode() }
+    Shortcut { sequence: "S"; enabled: !help.opened && !customSchedulePopup.opened && !revealMenu.opened && !win.themeGridOpen; onActivated: win.openScheduleMenu() }
+    Shortcut { sequence: "B"; enabled: !win.modalOverlayOpen && !win.themeGridOpen; onActivated: backend.toggleRotateOnNextBoot() }
+    Shortcut { sequence: "Home"; enabled: !win.modalOverlayOpen && !win.themeGridOpen; onActivated: backend.goToInitial() }
+    Shortcut { sequence: "R"; enabled: !win.modalOverlayOpen; onActivated: backend.reload() }
+    Shortcut { sequence: "?"; enabled: !customSchedulePopup.opened && !scheduleMenu.opened && !revealMenu.opened; onActivated: help.opened ? help.close() : help.open() }
+    Shortcut { sequence: "Escape"; enabled: !win.modalOverlayOpen && win.themeGridOpen; onActivated: win.themeGridOpen = false }
+    Shortcut { sequence: "Escape"; enabled: !win.modalOverlayOpen && !win.themeGridOpen; onActivated: backend.cancelAndExit() }
+    Shortcut { sequence: "Q"; enabled: !win.modalOverlayOpen; onActivated: backend.cancelAndExit() }
 
     Timer {
         id: wheelCooldown
@@ -177,7 +305,7 @@ ApplicationWindow {
         WheelHandler {
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             onWheel: function(event) {
-                if (help.opened || win.themeGridOpen || wheelCooldown.running || !backend.hasSlides || backend.navigationLocked)
+                if (win.modalOverlayOpen || win.themeGridOpen || wheelCooldown.running || !backend.hasSlides)
                     return
                 const delta = Math.abs(event.angleDelta.x) > Math.abs(event.angleDelta.y)
                     ? event.angleDelta.x
@@ -285,12 +413,10 @@ ApplicationWindow {
                     id: themesToggle
                     objectName: "themesToggle"
                     visible: backend.themeCount > 1
-                    opacity: backend.navigationLocked && !win.themeGridOpen ? 0.35 : 1.0
-                    Behavior on opacity { NumberAnimation { duration: 150 } }
                     radius: theme.radius
                     color: win.themeGridOpen
                         ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
-                        : (themesMouse.containsMouse && !backend.navigationLocked ? win.surfaceColor : "transparent")
+                        : (themesMouse.containsMouse ? win.surfaceColor : "transparent")
                     border.color: win.themeGridOpen ? theme.accent : win.borderColor
                     border.width: 1
                     implicitWidth: Math.max(118, themesLabel.implicitWidth + 20)
@@ -309,7 +435,6 @@ ApplicationWindow {
                     MouseArea {
                         id: themesMouse
                         anchors.fill: parent
-                        enabled: win.themeGridOpen || !backend.navigationLocked
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: win.toggleThemeGrid()
@@ -322,10 +447,10 @@ ApplicationWindow {
                     objectName: "videoBadge"
                     visible: !win.themeGridOpen && backend.hasSlides && backend.currentBackdropIsVideo
                     radius: theme.radius
-                    color: backend.navigationLocked
+                    color: backend.videoPreparing
                         ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
                         : win.surfaceColor
-                    border.color: backend.navigationLocked ? theme.accent : win.borderColor
+                    border.color: backend.videoPreparing ? theme.accent : win.borderColor
                     border.width: 1
                     implicitWidth: Math.max(118, videoBadgeLabel.implicitWidth + 20)
                     implicitHeight: 36
@@ -334,34 +459,44 @@ ApplicationWindow {
                         id: videoBadgeLabel
                         objectName: "videoBadgeLabel"
                         anchors.centerIn: parent
-                        text: !backend.navigationLocked
-                            ? qsTr("Video")
-                            : (win.videoItem && win.videoItem.ready && win.videoItem.duration > 0
-                                ? qsTr("Video · %1s").arg(win.formatCount(win.videoItem.remainingSeconds))
-                                : qsTr("Preparing video…"))
+                        text: backend.videoPreparing ? qsTr("Preparing video…") : qsTr("Video")
                         font.pixelSize: 13
-                        color: backend.navigationLocked ? theme.foreground : win.mutedColor
+                        color: backend.videoPreparing ? theme.foreground : win.mutedColor
                     }
                 }
 
-                // Backdrop reveal effect pill (Wipe, Fade, Slide, Zoom, Instant).
+                // Backdrop reveal effect dropdown pill (Wipe, Fade, Slide, Zoom, Instant).
                 Rectangle {
                     id: revealToggle
                     objectName: "revealToggle"
                     radius: theme.radius
-                    color: revealMouse.containsMouse ? win.surfaceColor : "transparent"
-                    border.color: win.borderColor
+                    color: revealMenu.opened
+                        ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
+                        : (revealMouse.containsMouse ? win.surfaceColor : "transparent")
+                    border.color: revealMenu.opened ? theme.accent : win.borderColor
                     border.width: 1
-                    implicitWidth: Math.max(118, revealLabel.implicitWidth + 20)
+                    implicitWidth: Math.max(118, revealRow.implicitWidth + 20)
                     implicitHeight: 36
 
-                    Label {
-                        id: revealLabel
-                        objectName: "revealLabel"
+                    RowLayout {
+                        id: revealRow
                         anchors.centerIn: parent
-                        text: win.revealModeLabel()
-                        font.pixelSize: 13
-                        color: win.mutedColor
+                        spacing: 7
+
+                        Label {
+                            id: revealLabel
+                            objectName: "revealLabel"
+                            text: win.revealModeLabel()
+                            font.pixelSize: 13
+                            font.bold: revealMenu.opened
+                            color: revealMenu.opened ? theme.foreground : win.mutedColor
+                        }
+
+                        Label {
+                            text: "▾"
+                            font.pixelSize: 12
+                            color: revealMenu.opened ? theme.foreground : win.mutedColor
+                        }
                     }
 
                     MouseArea {
@@ -369,7 +504,7 @@ ApplicationWindow {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: win.cycleRevealMode()
+                        onClicked: win.openRevealMenu()
                     }
                 }
 
@@ -454,6 +589,125 @@ ApplicationWindow {
                     implicitWidth: 36
                     implicitHeight: 36
                     onClicked: help.opened ? help.close() : help.open()
+                }
+            }
+
+            // Backdrop schedule toolbar: clock-aligned rotation dropdown + next-boot toggle.
+            RowLayout {
+                id: scheduleBar
+                objectName: "scheduleBar"
+                visible: !win.themeGridOpen
+                Layout.fillWidth: true
+                spacing: 10
+
+                Rectangle {
+                    id: scheduleToggle
+                    objectName: "scheduleToggle"
+                    radius: theme.radius
+                    color: backend.rotationIntervalMinutes > 0 || scheduleMenu.opened
+                        ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
+                        : (scheduleMouse.containsMouse ? win.surfaceColor : "transparent")
+                    border.color: backend.rotationIntervalMinutes > 0 || scheduleMenu.opened
+                        ? theme.accent
+                        : win.borderColor
+                    border.width: 1
+                    implicitWidth: Math.max(132, scheduleRow.implicitWidth + 20)
+                    implicitHeight: 34
+
+                    RowLayout {
+                        id: scheduleRow
+                        anchors.centerIn: parent
+                        spacing: 7
+
+                        Rectangle {
+                            Layout.preferredWidth: 8
+                            Layout.preferredHeight: 8
+                            radius: 4
+                            color: backend.rotationIntervalMinutes > 0 ? theme.accent : win.mutedColor
+                        }
+
+                        Label {
+                            id: scheduleLabel
+                            objectName: "scheduleLabel"
+                            text: win.scheduleButtonText()
+                            font.pixelSize: 13
+                            font.bold: backend.rotationIntervalMinutes > 0
+                            color: backend.rotationIntervalMinutes > 0 ? theme.foreground : win.mutedColor
+                        }
+
+                        Label {
+                            text: "▾"
+                            font.pixelSize: 12
+                            color: backend.rotationIntervalMinutes > 0 ? theme.foreground : win.mutedColor
+                        }
+                    }
+
+                    MouseArea {
+                        id: scheduleMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: win.openScheduleMenu()
+                    }
+                }
+
+                Rectangle {
+                    id: nextBootToggle
+                    objectName: "nextBootToggle"
+                    radius: theme.radius
+                    color: backend.rotateOnNextBoot
+                        ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
+                        : (nextBootMouse.containsMouse ? win.surfaceColor : "transparent")
+                    border.color: backend.rotateOnNextBoot ? theme.accent : win.borderColor
+                    border.width: 1
+                    implicitWidth: Math.max(114, nextBootRow.implicitWidth + 20)
+                    implicitHeight: 34
+
+                    RowLayout {
+                        id: nextBootRow
+                        anchors.centerIn: parent
+                        spacing: 7
+
+                        Rectangle {
+                            Layout.preferredWidth: 8
+                            Layout.preferredHeight: 8
+                            radius: 4
+                            color: backend.rotateOnNextBoot ? theme.accent : win.mutedColor
+                        }
+
+                        Label {
+                            id: nextBootLabel
+                            objectName: "nextBootLabel"
+                            text: qsTr("Next boot")
+                            font.pixelSize: 13
+                            font.bold: backend.rotateOnNextBoot
+                            color: backend.rotateOnNextBoot ? theme.foreground : win.mutedColor
+                        }
+                    }
+
+                    MouseArea {
+                        id: nextBootMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: backend.toggleRotateOnNextBoot()
+                    }
+                }
+
+                Label {
+                    id: scheduleSummary
+                    objectName: "scheduleSummary"
+                    Layout.fillWidth: true
+                    text: backend.rotationIntervalMinutes > 0
+                        ? qsTr("Clock: %1 · Sequential in current theme")
+                            .arg(win.clockTimesPreview(backend.rotationIntervalMinutes))
+                        : (backend.rotateOnNextBoot
+                            ? qsTr("Advances to next backdrop on next boot")
+                            : qsTr("Sequential backdrops in current theme"))
+                    font.pixelSize: 12
+                    color: win.mutedColor
+                    horizontalAlignment: Text.AlignLeft
+                    elide: Text.ElideRight
                 }
             }
 
@@ -678,7 +932,11 @@ ApplicationWindow {
                 Binding {
                     target: videoLoader.item
                     property: "playing"
-                    value: backend.videoPlaybackEnabled && backend.currentBackdropIsVideo && win.visible && !win.themeGridOpen
+                    value: backend.videoPlaybackEnabled
+                        && backend.currentBackdropIsVideo
+                        && backend.currentBackdropVideoUrl.toString() !== ""
+                        && win.visible
+                        && !win.themeGridOpen
                     when: videoLoader.status === Loader.Ready
                 }
 
@@ -805,15 +1063,13 @@ ApplicationWindow {
                     id: prevBtn
                     objectName: "prevButton"
                     visible: backend.slideCount > 1
-                    opacity: backend.navigationLocked ? 0.3 : 1.0
-                    Behavior on opacity { NumberAnimation { duration: 150 } }
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.leftMargin: 12
                     width: 40
                     height: 40
                     radius: theme.radius
-                    color: prevMouse.containsMouse && !backend.navigationLocked
+                    color: prevMouse.containsMouse
                         ? Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 0.92)
                         : Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 0.65)
                     border.color: win.borderColor
@@ -828,7 +1084,6 @@ ApplicationWindow {
                     MouseArea {
                         id: prevMouse
                         anchors.fill: parent
-                        enabled: !backend.navigationLocked
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: backend.previousSlide()
@@ -839,15 +1094,13 @@ ApplicationWindow {
                     id: nextBtn
                     objectName: "nextButton"
                     visible: backend.slideCount > 1
-                    opacity: backend.navigationLocked ? 0.3 : 1.0
-                    Behavior on opacity { NumberAnimation { duration: 150 } }
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.rightMargin: 12
                     width: 40
                     height: 40
                     radius: theme.radius
-                    color: nextMouse.containsMouse && !backend.navigationLocked
+                    color: nextMouse.containsMouse
                         ? Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 0.92)
                         : Qt.rgba(theme.background.r, theme.background.g, theme.background.b, 0.65)
                     border.color: win.borderColor
@@ -862,30 +1115,9 @@ ApplicationWindow {
                     MouseArea {
                         id: nextMouse
                         anchors.fill: parent
-                        enabled: !backend.navigationLocked
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: backend.nextSlide()
-                    }
-                }
-
-                // Progress bar across the bottom of the stage during the first required playthrough.
-                Rectangle {
-                    objectName: "videoProgressBar"
-                    visible: backend.navigationLocked
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    height: 3
-                    color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.18)
-
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.top: parent.top
-                        anchors.bottom: parent.bottom
-                        width: parent.width * (win.videoItem && win.videoItem.ready ? win.videoItem.progress : 0)
-                        color: theme.accent
-                        Behavior on width { NumberAnimation { duration: 120 } }
                     }
                 }
             }
@@ -1137,16 +1369,14 @@ ApplicationWindow {
 
                 RowLayout {
                     visible: backend.themeCount > 1
-                    opacity: backend.navigationLocked ? 0.35 : 1.0
-                    Behavior on opacity { NumberAnimation { duration: 150 } }
                     spacing: 8
 
                     Rectangle {
                         radius: Math.min(4, theme.radius)
-                        color: prevThemeArea.containsMouse && !backend.navigationLocked
+                        color: prevThemeArea.containsMouse
                             ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
                             : win.surfaceColor
-                        border.color: prevThemeArea.containsMouse && !backend.navigationLocked
+                        border.color: prevThemeArea.containsMouse
                             ? theme.accent
                             : win.borderColor
                         border.width: 1
@@ -1164,7 +1394,6 @@ ApplicationWindow {
                         MouseArea {
                             id: prevThemeArea
                             anchors.fill: parent
-                            enabled: !backend.navigationLocked
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: backend.previousTheme()
@@ -1173,10 +1402,10 @@ ApplicationWindow {
 
                     Rectangle {
                         radius: Math.min(4, theme.radius)
-                        color: nextThemeArea.containsMouse && !backend.navigationLocked
+                        color: nextThemeArea.containsMouse
                             ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
                             : win.surfaceColor
-                        border.color: nextThemeArea.containsMouse && !backend.navigationLocked
+                        border.color: nextThemeArea.containsMouse
                             ? theme.accent
                             : win.borderColor
                         border.width: 1
@@ -1194,7 +1423,6 @@ ApplicationWindow {
                         MouseArea {
                             id: nextThemeArea
                             anchors.fill: parent
-                            enabled: !backend.navigationLocked
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: backend.nextTheme()
@@ -1208,8 +1436,6 @@ ApplicationWindow {
                 id: filmstrip
                 objectName: "filmstrip"
                 visible: backend.backdropCount > 0 && !win.themeGridOpen
-                opacity: backend.navigationLocked ? 0.45 : 1.0
-                Behavior on opacity { NumberAnimation { duration: 150 } }
                 Layout.fillWidth: true
                 Layout.preferredHeight: 72
                 orientation: ListView.Horizontal
@@ -1272,7 +1498,6 @@ ApplicationWindow {
 
                     MouseArea {
                         anchors.fill: parent
-                        enabled: !backend.navigationLocked
                         cursorShape: Qt.PointingHandCursor
                         onClicked: backend.selectSlide(modelData.slideIndex)
                     }
@@ -1289,6 +1514,390 @@ ApplicationWindow {
                 color: win.mutedColor
                 horizontalAlignment: Text.AlignLeft
                 elide: Text.ElideRight
+            }
+        }
+    }
+
+    Popup {
+        id: revealMenu
+        objectName: "revealMenu"
+        modal: false
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        padding: 6
+        implicitWidth: Math.max(160, revealMenuColumn.implicitWidth + 12)
+        onOpened: revealMenuColumn.forceActiveFocus()
+        background: Rectangle {
+            color: theme.background
+            border.color: win.borderColor
+            border.width: 1
+            radius: theme.radius
+        }
+
+        ColumnLayout {
+            id: revealMenuColumn
+            anchors.fill: parent
+            spacing: 2
+            focus: true
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Keys.onUpPressed: function(event) {
+                win.revealMenuIndex = (win.revealMenuIndex - 1 + win.revealModes.length) % win.revealModes.length
+                event.accepted = true
+            }
+            Keys.onDownPressed: function(event) {
+                win.revealMenuIndex = (win.revealMenuIndex + 1) % win.revealModes.length
+                event.accepted = true
+            }
+            Keys.onReturnPressed: function(event) {
+                win.selectRevealMode(win.revealMenuIndex)
+                event.accepted = true
+            }
+            Keys.onEnterPressed: function(event) {
+                win.selectRevealMode(win.revealMenuIndex)
+                event.accepted = true
+            }
+
+            Repeater {
+                model: win.revealModes
+                delegate: Rectangle {
+                    required property string modelData
+                    required property int index
+                    objectName: "revealOption_" + modelData
+                    Layout.fillWidth: true
+                    implicitHeight: 34
+                    implicitWidth: revealOptionRow.implicitWidth + 24
+                    radius: Math.min(4, theme.radius)
+
+                    readonly property bool isSelected: index === win.revealModeIndex
+                    readonly property bool isHighlighted: index === win.revealMenuIndex || revealOptionMouse.containsMouse
+
+                    color: isHighlighted
+                        ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
+                        : "transparent"
+
+                    RowLayout {
+                        id: revealOptionRow
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 10
+
+                        Rectangle {
+                            Layout.preferredWidth: 8
+                            Layout.preferredHeight: 8
+                            radius: 4
+                            color: isSelected ? theme.accent : "transparent"
+                            border.color: isSelected ? theme.accent : win.borderColor
+                            border.width: 1
+                        }
+
+                        Label {
+                            text: win.revealModeLabelFor(modelData)
+                            font.pixelSize: 13
+                            font.bold: isSelected
+                            color: theme.foreground
+                        }
+
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    MouseArea {
+                        id: revealOptionMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onEntered: win.revealMenuIndex = index
+                        onClicked: win.selectRevealMode(index)
+                    }
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: scheduleMenu
+        objectName: "scheduleMenu"
+        modal: false
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        padding: 6
+        implicitWidth: Math.max(260, scheduleMenuColumn.implicitWidth + 12)
+        onOpened: scheduleMenuColumn.forceActiveFocus()
+        background: Rectangle {
+            color: theme.background
+            border.color: win.borderColor
+            border.width: 1
+            radius: theme.radius
+        }
+
+        ColumnLayout {
+            id: scheduleMenuColumn
+            anchors.fill: parent
+            spacing: 2
+            focus: true
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Keys.onUpPressed: function(event) {
+                win.scheduleMenuIndex = (win.scheduleMenuIndex - 1 + win.schedulePresets.length) % win.schedulePresets.length
+                event.accepted = true
+            }
+            Keys.onDownPressed: function(event) {
+                win.scheduleMenuIndex = (win.scheduleMenuIndex + 1) % win.schedulePresets.length
+                event.accepted = true
+            }
+            Keys.onReturnPressed: function(event) {
+                win.activateScheduleOption(win.schedulePresets[win.scheduleMenuIndex])
+                event.accepted = true
+            }
+            Keys.onEnterPressed: function(event) {
+                win.activateScheduleOption(win.schedulePresets[win.scheduleMenuIndex])
+                event.accepted = true
+            }
+
+            Repeater {
+                model: win.schedulePresets
+                delegate: Rectangle {
+                    required property int modelData
+                    required property int index
+                    objectName: modelData < 0 ? "scheduleOptionCustom" : ("scheduleOption" + modelData)
+                    Layout.fillWidth: true
+                    implicitHeight: 36
+                    implicitWidth: optionRow.implicitWidth + 24
+                    radius: Math.min(4, theme.radius)
+
+                    readonly property bool isSelected: modelData < 0
+                        ? backend.isCustomRotationInterval
+                        : (backend.rotationIntervalMinutes === modelData)
+                    readonly property bool isHighlighted: index === win.scheduleMenuIndex || optionMouse.containsMouse
+
+                    color: isHighlighted
+                        ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
+                        : "transparent"
+
+                    RowLayout {
+                        id: optionRow
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 10
+
+                        Rectangle {
+                            Layout.preferredWidth: 8
+                            Layout.preferredHeight: 8
+                            radius: 4
+                            color: isSelected ? theme.accent : "transparent"
+                            border.color: isSelected ? theme.accent : win.borderColor
+                            border.width: 1
+                        }
+
+                        Label {
+                            text: modelData < 0 ? qsTr("Custom…") : win.intervalLabel(modelData)
+                            font.pixelSize: 13
+                            font.bold: isSelected
+                            color: theme.foreground
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        Label {
+                            text: modelData < 0
+                                ? (backend.isCustomRotationInterval
+                                    ? win.intervalLabel(backend.rotationIntervalMinutes)
+                                    : "")
+                                : win.clockTimesPreview(modelData)
+                            font.pixelSize: 11
+                            color: win.mutedColor
+                        }
+                    }
+
+                    MouseArea {
+                        id: optionMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onEntered: win.scheduleMenuIndex = index
+                        onClicked: win.activateScheduleOption(modelData)
+                    }
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: customSchedulePopup
+        objectName: "customSchedulePopup"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        padding: 22
+        implicitWidth: 380
+        onOpened: {
+            customIntervalInput.forceActiveFocus()
+            customIntervalInput.selectAll()
+        }
+        background: Rectangle {
+            color: theme.background
+            border.color: win.borderColor
+            border.width: 1
+            radius: theme.radius
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 14
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label {
+                text: qsTr("Custom backdrop schedule")
+                font.pixelSize: 16
+                font.bold: true
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Changes sequentially within the current theme by the clock.")
+                font.pixelSize: 13
+                color: win.mutedColor
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignLeft
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+
+                TextField {
+                    id: customIntervalInput
+                    objectName: "customIntervalInput"
+                    Layout.fillWidth: true
+                    placeholderText: win.customUnitHours ? qsTr("Hours (1–24)") : qsTr("Minutes (1–59)")
+                    inputMethodHints: Qt.ImhDigitsOnly
+                    Material.roundedScale: theme.radius
+                    validator: IntValidator {
+                        bottom: 1
+                        top: win.customUnitHours ? 24 : 59
+                    }
+                    onAccepted: win.applyCustomSchedule()
+                }
+
+                Rectangle {
+                    id: customUnitHoursBtn
+                    objectName: "customUnitHoursBtn"
+                    radius: theme.radius
+                    color: win.customUnitHours
+                        ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
+                        : win.surfaceColor
+                    border.color: win.customUnitHours ? theme.accent : win.borderColor
+                    border.width: 1
+                    implicitWidth: Math.max(76, hoursUnitLabel.implicitWidth + 18)
+                    implicitHeight: 38
+
+                    Label {
+                        id: hoursUnitLabel
+                        anchors.centerIn: parent
+                        text: qsTr("Hours")
+                        font.pixelSize: 13
+                        font.bold: win.customUnitHours
+                        color: theme.foreground
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            win.customUnitHours = true
+                            customIntervalInput.forceActiveFocus()
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: customUnitMinutesBtn
+                    objectName: "customUnitMinutesBtn"
+                    radius: theme.radius
+                    color: !win.customUnitHours
+                        ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.16)
+                        : win.surfaceColor
+                    border.color: !win.customUnitHours ? theme.accent : win.borderColor
+                    border.width: 1
+                    implicitWidth: Math.max(76, minutesUnitLabel.implicitWidth + 18)
+                    implicitHeight: 38
+
+                    Label {
+                        id: minutesUnitLabel
+                        anchors.centerIn: parent
+                        text: qsTr("Minutes")
+                        font.pixelSize: 13
+                        font.bold: !win.customUnitHours
+                        color: theme.foreground
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            win.customUnitHours = false
+                            customIntervalInput.forceActiveFocus()
+                        }
+                    }
+                }
+            }
+
+            Label {
+                id: customClockPreview
+                objectName: "customClockPreview"
+                Layout.fillWidth: true
+                text: win.parsedCustomMinutes() > 0
+                    ? qsTr("Clock: %1").arg(win.clockTimesPreview(win.parsedCustomMinutes()))
+                    : (win.customUnitHours
+                        ? qsTr("Enter a value from 1 to 24")
+                        : qsTr("Enter a value from 1 to 59"))
+                font.pixelSize: 12
+                color: win.parsedCustomMinutes() > 0 ? win.mutedColor : (theme.colors.red || "#f7768e")
+                horizontalAlignment: Text.AlignLeft
+                elide: Text.ElideRight
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                LayoutMirroring.enabled: win.rightToLeft
+                LayoutMirroring.childrenInherit: true
+
+                Item { Layout.fillWidth: true }
+
+                Button {
+                    objectName: "customCancelButton"
+                    text: qsTr("Cancel")
+                    flat: true
+                    Material.roundedScale: theme.radius
+                    focusPolicy: Qt.NoFocus
+                    onClicked: customSchedulePopup.close()
+                }
+
+                Button {
+                    id: customApplyButton
+                    objectName: "customApplyButton"
+                    text: qsTr("Apply")
+                    highlighted: true
+                    enabled: win.parsedCustomMinutes() > 0
+                    Material.roundedScale: theme.radius
+                    focusPolicy: Qt.NoFocus
+                    onClicked: win.applyCustomSchedule()
+                    contentItem: Label {
+                        text: customApplyButton.text
+                        font.pixelSize: 13
+                        font.bold: true
+                        color: theme.accentForeground
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
             }
         }
     }
@@ -1328,10 +1937,12 @@ ApplicationWindow {
                     { keys: "Enter", action: qsTr("Keep theme and exit") },
                     { keys: "Space", action: qsTr("Toggle live desktop preview") },
                     { keys: "T", action: qsTr("Cycle backdrop reveal effect") },
+                    { keys: "S", action: qsTr("Open backdrop schedule menu") },
+                    { keys: "B", action: qsTr("Toggle next backdrop on next boot") },
                     { keys: "Home", action: qsTr("Jump back to starting theme") },
                     { keys: "R", action: qsTr("Reload themes") },
                     { keys: "?", action: qsTr("Show or hide the shortcuts") },
-                    { keys: "Esc / Q", action: qsTr("Cancel and restore previous theme") }
+                    { keys: "Esc / Q", action: qsTr("Cancel and restore previous settings") }
                 ]
                 delegate: RowLayout {
                     required property var modelData

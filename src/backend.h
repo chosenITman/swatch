@@ -12,6 +12,7 @@
 #include <QVariantList>
 #include <memory>
 
+#include "backdropscheduler.h"
 #include "themeapplier.h"
 
 class Backend : public QObject {
@@ -35,7 +36,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool currentBackdropIsVideo READ currentBackdropIsVideo NOTIFY currentChanged)
     Q_PROPERTY(int currentBackdropVideoMaxLoops READ currentBackdropVideoMaxLoops NOTIFY currentChanged)
     Q_PROPERTY(bool videoPlaybackEnabled READ videoPlaybackEnabled CONSTANT)
-    Q_PROPERTY(bool navigationLocked READ navigationLocked NOTIFY navigationLockChanged)
+    Q_PROPERTY(bool videoPreparing READ videoPreparing NOTIFY currentChanged)
     Q_PROPERTY(QColor previewBackground READ previewBackground NOTIFY currentChanged)
     Q_PROPERTY(QColor previewForeground READ previewForeground NOTIFY currentChanged)
     Q_PROPERTY(QColor previewAccent READ previewAccent NOTIFY currentChanged)
@@ -45,6 +46,9 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList currentThemeBackdrops READ currentThemeBackdrops NOTIFY filmstripChanged)
     Q_PROPERTY(QVariantList themes READ themes NOTIFY themesChanged)
     Q_PROPERTY(bool livePreview READ livePreview WRITE setLivePreview NOTIFY livePreviewChanged)
+    Q_PROPERTY(int rotationIntervalMinutes READ rotationIntervalMinutes WRITE setRotationIntervalMinutes NOTIFY scheduleChanged)
+    Q_PROPERTY(bool isCustomRotationInterval READ isCustomRotationInterval NOTIFY scheduleChanged)
+    Q_PROPERTY(bool rotateOnNextBoot READ rotateOnNextBoot WRITE setRotateOnNextBoot NOTIFY scheduleChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool hasChanges READ hasChanges NOTIFY appliedStateChanged)
     Q_PROPERTY(bool onInitialSlide READ onInitialSlide NOTIFY currentChanged)
@@ -62,6 +66,7 @@ public:
         QString ffmpegCmd;
         int liveDebounceMs = 250;
         int backdropDebounceMs = 60;
+        int videoStartDebounceMs = 200;
         bool livePreviewDefault = true;
         bool forceVideoPlayback = false;
     };
@@ -73,7 +78,8 @@ public:
     static bool isMediaFile(const QString &fileName);
 
     explicit Backend(QObject *parent = nullptr);
-    Backend(const Config &config, std::unique_ptr<ThemeApplier> applier, QObject *parent = nullptr);
+    Backend(const Config &config, std::unique_ptr<ThemeApplier> applier,
+            std::unique_ptr<BackdropScheduler> scheduler = nullptr, QObject *parent = nullptr);
     ~Backend() override;
 
     bool hasSlides() const { return !m_slides.isEmpty(); }
@@ -95,7 +101,7 @@ public:
     bool currentBackdropIsVideo() const;
     int currentBackdropVideoMaxLoops() const;
     bool videoPlaybackEnabled() const;
-    bool navigationLocked() const;
+    bool videoPreparing() const;
 
     QColor previewBackground() const;
     QColor previewForeground() const;
@@ -108,6 +114,9 @@ public:
 
     bool livePreview() const { return m_livePreview; }
     void setLivePreview(bool enabled);
+    int rotationIntervalMinutes() const { return m_schedule.intervalMinutes; }
+    bool isCustomRotationInterval() const;
+    bool rotateOnNextBoot() const { return m_schedule.rotateOnNextBoot; }
     bool busy() const;
     bool hasChanges() const;
     bool onInitialSlide() const { return hasSlides() && m_currentSlideIndex == m_initialSlideIndex; }
@@ -125,6 +134,9 @@ public:
     Q_INVOKABLE void ensureThemeGridThumbnails();
     Q_INVOKABLE void goToInitial();
     Q_INVOKABLE void toggleLivePreview();
+    Q_INVOKABLE void setRotationIntervalMinutes(int minutes);
+    Q_INVOKABLE void setRotateOnNextBoot(bool enabled);
+    Q_INVOKABLE void toggleRotateOnNextBoot();
     Q_INVOKABLE void keepAndExit();
     Q_INVOKABLE void cancelAndExit();
     Q_INVOKABLE void cancelOnWindowClose();
@@ -133,10 +145,10 @@ public:
 signals:
     void slidesChanged();
     void currentChanged();
-    void navigationLockChanged();
     void filmstripChanged();
     void themesChanged();
     void livePreviewChanged();
+    void scheduleChanged();
     void busyChanged();
     void appliedStateChanged();
     void errorChanged();
@@ -187,6 +199,7 @@ private:
     void clearError();
     void finishCurrentVideo(const QUrl &source, bool failed);
 
+    void scheduleVideoStart();
     QString activeVideoPathForCurrentSlide() const;
     QString nextProxyNeededForCurrentSlide() const;
     QUrl previewUrlForBackdrop(const BackdropEntry &backdrop) const;
@@ -201,6 +214,7 @@ private:
 
     Config m_config;
     std::unique_ptr<ThemeApplier> m_applier;
+    std::unique_ptr<BackdropScheduler> m_scheduler;
 
     QList<ThemeEntry> m_themes;
     QList<Slide> m_slides;
@@ -213,12 +227,16 @@ private:
     bool m_initialRecorded = false;
 
     bool m_livePreview = true;
+    ScheduleState m_initialSchedule;
+    ScheduleState m_schedule;
     bool m_exiting = false;
     bool m_liveAppliedAtLeastOnce = false;
     bool m_currentVideoCompleted = false;
     bool m_currentVideoFailed = false;
     bool m_currentIntroFinished = false;
+    bool m_videoSettled = false;
     QTimer m_applyDebounce;
+    QTimer m_videoStartDebounce;
 
     QString m_errorKind;
     QString m_errorDetail;

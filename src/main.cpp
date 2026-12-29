@@ -1,5 +1,6 @@
 // swatch — scroll through Omarchy themes and backdrops from the keyboard.
 
+#include <QCoreApplication>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
@@ -9,12 +10,39 @@
 #include <QQuickWindow>
 #include <QTimer>
 #include <QUrl>
+#include <cstdio>
 
+#include "backdropscheduler.h"
 #include "backend.h"
 #include "theme.h"
 #include "translator.h"
 
 int main(int argc, char *argv[]) {
+    // Handle headless rotation before constructing QGuiApplication so systemd
+    // user units can invoke swatch without initializing a GUI window.
+    bool rotateBackdrop = false;
+    bool consumeBoot = false;
+    for (int i = 1; i < argc; ++i) {
+        const QString arg = QString::fromLocal8Bit(argv[i]);
+        if (arg == QLatin1String("--rotate-backdrop"))
+            rotateBackdrop = true;
+        else if (arg == QLatin1String("--consume-boot"))
+            consumeBoot = true;
+    }
+    if (rotateBackdrop) {
+        QCoreApplication cliApp(argc, argv);
+        cliApp.setApplicationName("swatch");
+        cliApp.setApplicationVersion("0.2.0");
+        QString error;
+        if (!BackdropScheduler::rotateCurrentThemeBackdrop(BackdropScheduler::defaultRotateConfig(), consumeBoot,
+                                                           &error)) {
+            if (!error.isEmpty())
+                std::fprintf(stderr, "%s\n", qPrintable(error));
+            return 1;
+        }
+        return 0;
+    }
+
     QGuiApplication app(argc, argv);
     app.setApplicationName("swatch");
     app.setApplicationVersion("0.2.0");

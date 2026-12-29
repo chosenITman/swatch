@@ -114,23 +114,50 @@ Backend::Backend(QObject *parent)
               qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT")
                   ? std::unique_ptr<ThemeApplier>(std::make_unique<NoopThemeApplier>())
                   : std::unique_ptr<ThemeApplier>(std::make_unique<OmarchyThemeApplier>()),
+              qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT")
+                  ? std::unique_ptr<BackdropScheduler>(std::make_unique<NoopBackdropScheduler>())
+                  : std::unique_ptr<BackdropScheduler>(std::make_unique<SystemdBackdropScheduler>()),
               parent) {}
 
-Backend::Backend(const Config &config, std::unique_ptr<ThemeApplier> applier, QObject *parent)
+Backend::Backend(const Config &config, std::unique_ptr<ThemeApplier> applier,
+                 std::unique_ptr<BackdropScheduler> scheduler, QObject *parent)
     : QObject(parent),
       m_config(config),
       m_applier(applier ? std::move(applier) : std::make_unique<NoopThemeApplier>()),
+      m_scheduler(scheduler ? std::move(scheduler) : std::make_unique<NoopBackdropScheduler>()),
       m_livePreview(config.livePreviewDefault) {
     m_applier->setParent(this);
+    m_scheduler->setParent(this);
+    m_initialSchedule = m_scheduler->readInitialState();
+    m_schedule = m_initialSchedule;
 
     m_applyDebounce.setSingleShot(true);
     connect(&m_applyDebounce, &QTimer::timeout, this, [this] { applyCurrent(false); });
+
+    m_videoStartDebounce.setSingleShot(true);
+    connect(&m_videoStartDebounce, &QTimer::timeout, this, [this] {
+        if (m_exiting || !currentBackdropIsVideo())
+            return;
+        m_videoSettled = true;
+        ensureVideoProxyForCurrentSlide();
+        emit currentChanged();
+    });
 
     connect(m_applier.get(), &ThemeApplier::busyChanged, this, &Backend::busyChanged);
     connect(m_applier.get(), &ThemeApplier::applied, this, [this](const QString &, const QString &) {
         emit appliedStateChanged();
     });
     connect(m_applier.get(), &ThemeApplier::failed, this, [this](const QString &kind, const QString &detail) {
+        m_errorKind = kind;
+        m_errorDetail = detail;
+        emit errorChanged();
+    });
+
+    connect(m_scheduler.get(), &BackdropScheduler::busyChanged, this, &Backend::busyChanged);
+    connect(m_scheduler.get(), &BackdropScheduler::applied, this, [this](const ScheduleState &) {
+        emit appliedStateChanged();
+    });
+    connect(m_scheduler.get(), &BackdropScheduler::failed, this, [this](const QString &kind, const QString &detail) {
         m_errorKind = kind;
         m_errorDetail = detail;
         emit errorChanged();
@@ -154,7 +181,6 @@ Backend::Backend(const Config &config, std::unique_ptr<ThemeApplier> applier, QO
             m_activeProxyVideo.clear();
             m_activeProxyTarget.clear();
             emit currentChanged();
-            emit navigationLockChanged();
         }
     });
 
@@ -163,6 +189,7 @@ Backend::Backend(const Config &config, std::unique_ptr<ThemeApplier> applier, QO
 
 Backend::~Backend() {
     m_applyDebounce.stop();
+    m_videoStartDebounce.stop();
     m_thumbProcess.disconnect();
     if (m_thumbProcess.state() != QProcess::NotRunning) {
         m_thumbProcess.kill();
@@ -268,13 +295,13 @@ void Backend::reload() {
         m_currentVideoCompleted = false;
         m_currentVideoFailed = false;
         m_currentIntroFinished = false;
+        m_videoSettled = false;
     }
     ensureVideoThumbnailsForCurrentTheme();
-    ensureVideoProxyForCurrentSlide();
+    scheduleVideoStart();
     emit slidesChanged();
     emit themesChanged();
     emit currentChanged();
-    emit navigationLockChanged();
     emit filmstripChanged();
     emit appliedStateChanged();
 }
@@ -531,6 +558,8 @@ QString Backend::nextProxyNeededForCurrentSlide() const {
 }
 
 QUrl Backend::currentBackdropVideoUrl() const {
+    if (!m_videoSettled)
+        return {};
     const QString activePath = activeVideoPathForCurrentSlide();
     if (activePath.isEmpty())
         return {};
@@ -571,12 +600,10 @@ bool Backend::videoPlaybackEnabled() const {
            && !qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT");
 }
 
-bool Backend::navigationLocked() const {
-    if (!hasSlides() || !videoPlaybackEnabled() || !currentBackdropIsVideo())
+bool Backend::videoPreparing() const {
+    if (!m_videoSettled || !videoPlaybackEnabled() || !currentBackdropIsVideo())
         return false;
-    if (m_currentVideoCompleted || m_currentVideoFailed)
-        return false;
-    return m_proxyRunning || !currentBackdropVideoUrl().isEmpty();
+    return m_proxyRunning && currentBackdropVideoUrl().isEmpty();
 }
 
 void Backend::markCurrentVideoCompleted(const QUrl &source) {
@@ -591,7 +618,6 @@ void Backend::finishCurrentVideo(const QUrl &source, bool failed) {
     if (source.isEmpty() || source != currentBackdropVideoUrl())
         return;
 
-    const bool wasLocked = navigationLocked();
     if (failed)
         m_currentVideoFailed = true;
     else
@@ -608,8 +634,6 @@ void Backend::finishCurrentVideo(const QUrl &source, bool failed) {
         }
     }
 
-    if (wasLocked != navigationLocked())
-        emit navigationLockChanged();
     if (chainedToLoop) {
         ensureVideoProxyForCurrentSlide();
         emit currentChanged();
@@ -710,51 +734,59 @@ void Backend::setLivePreview(bool enabled) {
     }
 }
 
+bool Backend::isCustomRotationInterval() const {
+    const int mins = m_schedule.intervalMinutes;
+    return mins > 0 && mins != 60 && mins != 360 && mins != 720;
+}
+
 bool Backend::busy() const {
-    return m_applier && m_applier->isBusy();
+    return (m_applier && m_applier->isBusy()) || (m_scheduler && m_scheduler->isBusy());
 }
 
 bool Backend::hasChanges() const {
-    if (!m_liveAppliedAtLeastOnce || !m_applier)
-        return false;
-    return m_applier->appliedThemeSlug() != m_initialThemeSlug
-           || m_applier->appliedBackgroundPath() != m_initialBackgroundPath;
+    const bool themeChanged =
+        m_liveAppliedAtLeastOnce && m_applier
+        && (m_applier->appliedThemeSlug() != m_initialThemeSlug
+            || m_applier->appliedBackgroundPath() != m_initialBackgroundPath);
+    const bool scheduleChangedNow =
+        m_scheduler && (m_schedule != m_initialSchedule || m_scheduler->appliedState() != m_initialSchedule);
+    return themeChanged || scheduleChangedNow;
 }
 
 void Backend::nextSlide() {
-    if (m_slides.size() <= 1 || navigationLocked())
+    if (m_slides.size() <= 1)
         return;
     setCurrentSlideInternal((m_currentSlideIndex + 1) % m_slides.size(), true);
 }
 
 void Backend::previousSlide() {
-    if (m_slides.size() <= 1 || navigationLocked())
+    if (m_slides.size() <= 1)
         return;
     setCurrentSlideInternal((m_currentSlideIndex - 1 + m_slides.size()) % m_slides.size(), true);
 }
 
 void Backend::nextTheme() {
-    if (m_themes.size() <= 1 || navigationLocked())
+    if (m_themes.size() <= 1)
         return;
     const int nextIdx = (currentThemeIndex() + 1) % m_themes.size();
     setCurrentSlideInternal(m_themes[nextIdx].firstSlideIndex, true);
 }
 
 void Backend::previousTheme() {
-    if (m_themes.size() <= 1 || navigationLocked())
+    if (m_themes.size() <= 1)
         return;
     const int prevIdx = (currentThemeIndex() - 1 + m_themes.size()) % m_themes.size();
     setCurrentSlideInternal(m_themes[prevIdx].firstSlideIndex, true);
 }
 
 void Backend::selectSlide(int index) {
-    if (index < 0 || index >= m_slides.size() || index == m_currentSlideIndex || navigationLocked())
+    if (index < 0 || index >= m_slides.size() || index == m_currentSlideIndex)
         return;
     setCurrentSlideInternal(index, true);
 }
 
 void Backend::selectTheme(int themeIndex) {
-    if (themeIndex < 0 || themeIndex >= m_themes.size() || navigationLocked())
+    if (themeIndex < 0 || themeIndex >= m_themes.size())
         return;
     const int target = m_themes[themeIndex].firstSlideIndex;
     if (target == m_currentSlideIndex)
@@ -775,7 +807,7 @@ void Backend::ensureThemeGridThumbnails() {
 }
 
 void Backend::goToInitial() {
-    if (!hasSlides() || m_currentSlideIndex == m_initialSlideIndex || navigationLocked())
+    if (!hasSlides() || m_currentSlideIndex == m_initialSlideIndex)
         return;
     setCurrentSlideInternal(m_initialSlideIndex, true);
 }
@@ -784,13 +816,43 @@ void Backend::toggleLivePreview() {
     setLivePreview(!m_livePreview);
 }
 
+void Backend::setRotationIntervalMinutes(int minutes) {
+    const int normalized = BackdropScheduler::normalizeIntervalMinutes(minutes);
+    if (m_schedule.intervalMinutes == normalized)
+        return;
+    m_schedule.intervalMinutes = normalized;
+    clearError();
+    emit scheduleChanged();
+    if (m_scheduler)
+        m_scheduler->apply(m_schedule, false);
+    emit appliedStateChanged();
+}
+
+void Backend::setRotateOnNextBoot(bool enabled) {
+    if (m_schedule.rotateOnNextBoot == enabled)
+        return;
+    m_schedule.rotateOnNextBoot = enabled;
+    clearError();
+    emit scheduleChanged();
+    if (m_scheduler)
+        m_scheduler->apply(m_schedule, false);
+    emit appliedStateChanged();
+}
+
+void Backend::toggleRotateOnNextBoot() {
+    setRotateOnNextBoot(!m_schedule.rotateOnNextBoot);
+}
+
 void Backend::keepAndExit() {
     if (m_exiting)
         return;
     m_exiting = true;
     m_applyDebounce.stop();
+    m_videoStartDebounce.stop();
     if (hasSlides())
         applyCurrent(true);
+    if (m_scheduler && (m_scheduler->isBusy() || m_scheduler->appliedState() != m_schedule))
+        m_scheduler->apply(m_schedule, true);
     emit exitRequested();
 }
 
@@ -799,6 +861,7 @@ void Backend::cancelAndExit() {
         return;
     m_exiting = true;
     m_applyDebounce.stop();
+    m_videoStartDebounce.stop();
     revertToInitial(true);
     emit exitRequested();
 }
@@ -808,7 +871,30 @@ void Backend::cancelOnWindowClose() {
         return;
     m_exiting = true;
     m_applyDebounce.stop();
+    m_videoStartDebounce.stop();
     revertToInitial(true);
+}
+
+void Backend::scheduleVideoStart() {
+    m_videoStartDebounce.stop();
+    if (m_proxyRunning && !m_proxyCancelling && activeVideoPathForCurrentSlide() != m_activeProxyVideo) {
+        m_proxyCancelling = true;
+        m_proxyProcess.kill();
+    }
+    if (!currentBackdropIsVideo()) {
+        m_videoSettled = false;
+        return;
+    }
+    if (m_videoSettled) {
+        ensureVideoProxyForCurrentSlide();
+        return;
+    }
+    if (m_config.videoStartDebounceMs <= 0) {
+        m_videoSettled = true;
+        ensureVideoProxyForCurrentSlide();
+    } else {
+        m_videoStartDebounce.start(m_config.videoStartDebounceMs);
+    }
 }
 
 void Backend::setCurrentSlideInternal(int index, bool scheduleApply) {
@@ -819,12 +905,12 @@ void Backend::setCurrentSlideInternal(int index, bool scheduleApply) {
     m_currentVideoCompleted = false;
     m_currentVideoFailed = false;
     m_currentIntroFinished = false;
+    m_videoSettled = false;
     clearError();
     if (oldTheme != currentThemeIndex())
         ensureVideoThumbnailsForCurrentTheme();
-    ensureVideoProxyForCurrentSlide();
+    scheduleVideoStart();
     emit currentChanged();
-    emit navigationLockChanged();
     emit filmstripChanged();
     if (scheduleApply && m_livePreview)
         scheduleLiveApply();
@@ -861,16 +947,26 @@ void Backend::applyCurrent(bool keepAliveOnExit) {
 }
 
 void Backend::revertToInitial(bool keepAliveOnExit) {
-    if (!m_applier || m_initialThemeSlug.isEmpty())
-        return;
-    if (!hasChanges() && !m_applier->isBusy())
-        return;
-    ApplyRequest req;
-    req.themeSlug = m_initialThemeSlug;
-    req.backgroundPath = m_initialBackgroundPath;
-    req.backgroundFromUserDir = m_initialBackgroundFromUserDir;
-    req.keepAliveOnExit = keepAliveOnExit;
-    m_applier->apply(req);
+    if (m_applier && !m_initialThemeSlug.isEmpty()) {
+        const bool themeChanged =
+            m_liveAppliedAtLeastOnce
+            && (m_applier->appliedThemeSlug() != m_initialThemeSlug
+                || m_applier->appliedBackgroundPath() != m_initialBackgroundPath);
+        if (themeChanged || m_applier->isBusy()) {
+            ApplyRequest req;
+            req.themeSlug = m_initialThemeSlug;
+            req.backgroundPath = m_initialBackgroundPath;
+            req.backgroundFromUserDir = m_initialBackgroundFromUserDir;
+            req.keepAliveOnExit = keepAliveOnExit;
+            m_applier->apply(req);
+        }
+    }
+    if (m_scheduler && (m_schedule != m_initialSchedule || m_scheduler->appliedState() != m_initialSchedule
+                        || m_scheduler->isBusy())) {
+        m_schedule = m_initialSchedule;
+        emit scheduleChanged();
+        m_scheduler->apply(m_initialSchedule, keepAliveOnExit);
+    }
     emit appliedStateChanged();
 }
 
@@ -913,7 +1009,7 @@ QString Backend::videoProxyPath(const QString &videoPath) const {
 }
 
 void Backend::ensureVideoProxyForCurrentSlide() {
-    if (m_config.ffmpegCmd.isEmpty() || !videoPlaybackEnabled())
+    if (!m_videoSettled || m_config.ffmpegCmd.isEmpty() || !videoPlaybackEnabled())
         return;
     const QString wanted = nextProxyNeededForCurrentSlide();
 
@@ -963,7 +1059,8 @@ void Backend::finishProxyJob(int exitCode, QProcess::ExitStatus exitStatus) {
     const QString part = target + ".part.mp4";
     if (wasCancelling) {
         QFile::remove(part);
-        ensureVideoProxyForCurrentSlide();
+        if (m_videoSettled)
+            ensureVideoProxyForCurrentSlide();
         return;
     }
 
@@ -976,8 +1073,8 @@ void Backend::finishProxyJob(int exitCode, QProcess::ExitStatus exitStatus) {
         m_proxyFailed.insert(finishedVideo);
     }
     emit currentChanged();
-    ensureVideoProxyForCurrentSlide();
-    emit navigationLockChanged();
+    if (m_videoSettled)
+        ensureVideoProxyForCurrentSlide();
 }
 
 QUrl Backend::previewUrlForBackdrop(const BackdropEntry &backdrop) const {
